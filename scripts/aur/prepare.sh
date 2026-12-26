@@ -22,7 +22,7 @@ out=$(realpath "$out")
 stage=$(mktemp -d)
 trap 'rm -r -- "$stage"' EXIT
 mkdir "$stage/recipe" "$stage/archives"
-cp "$root/LICENSE" "$root/scripts/AudioRelaySharp.desktop" "$stage/recipe/"
+cp "$root/scripts/AudioRelaySharp.desktop" "$stage/recipe/"
 declare -A sums
 for rid in x64 arm64; do
     name="AudioRelaySharp-$version-linux-$rid$edition.tar.gz"
@@ -34,10 +34,23 @@ for rid in x64 arm64; do
     }
     sums[$rid]=$actual
     cp "$dist/$name" "$stage/archives/"
+    tar -xOzf "$stage/archives/$name" "${name%.tar.gz}/LICENSE" > "$stage/$rid.LICENSE"
 done
+# A package revision can target an older release. Keep the notice from that
+# release and only substitute known identifiers into the shell recipe.
+cmp "$stage/x64.LICENSE" "$stage/arm64.LICENSE"
+cp "$stage/x64.LICENSE" "$stage/recipe/LICENSE"
+if grep -Fxq 'SPDX-License-Identifier: LicenseRef-MITNC-1.0' "$stage/recipe/LICENSE"; then
+    project_licenses="'LicenseRef-MITNC-1.0' 'MIT'"
+elif [[ $(head -n 1 "$stage/recipe/LICENSE") == 'MIT License' ]]; then
+    project_licenses="'MIT'"
+else
+    echo "Unrecognized AudioRelaySharp license in $tag" >&2
+    exit 1
+fi
 desktop=$(sha256sum "$stage/recipe/AudioRelaySharp.desktop" | cut -d' ' -f1)
 sed -e "s/@VERSION@/$version/g" -e "s/@PKGREL@/$pkgrel/g" -e "s/@DESKTOP@/$desktop/g" \
-    -e "s/@EDITION@/$edition/g" \
+    -e "s/@EDITION@/$edition/g" -e "s/@PROJECT_LICENSES@/$project_licenses/g" \
     -e "s/@X64@/${sums[x64]}/g" -e "s/@ARM64@/${sums[arm64]}/g" \
     "$root/scripts/aur/PKGBUILD.in" > "$stage/recipe/PKGBUILD"
 

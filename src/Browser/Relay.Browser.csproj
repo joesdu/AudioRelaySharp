@@ -7,6 +7,8 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="AwAUI.Browser.App" Version="$(AwVersion)" />
+    <Content Include="../../LICENSE" Link="wwwroot/AudioRelaySharp-LICENSE.txt" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../../licenses/AudioRelaySharp-legacy-MIT.txt" Link="wwwroot/AudioRelaySharp-legacy-MIT.txt" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="../../licenses/Noto-Latin-OFL.txt" Link="wwwroot/Noto-Latin-OFL.txt" CopyToPublishDirectory="PreserveNewest" />
     <Compile Include="../UI/StudioStyle.cs" Link="StudioStyle.cs"/>
     <Compile Include="../UI/StudioTheme.cs" Link="StudioTheme.cs"/>

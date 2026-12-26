@@ -16,7 +16,7 @@
 <p align="center">
   <a href="https://github.com/mysteriousmy/AudioRelaySharp/releases/latest">下载最新版</a> ·
   <a href="#安装方式">安装方式</a> · <a href="#使用教程">首次连接</a> ·
-  <a href="#自编译">自编译</a> · <a href="#开源与许可">许可</a>
+  <a href="#自编译">自编译</a> · <a href="#许可协议">许可</a>
 </p>
 
 **在同一局域网内，把电脑声音传给手机，把手机用作麦克风，或者为不同应用分配独立的播放与录音设备。** 支持双向传输、多设备同时连接、USB 网络共享和浏览器接入。无账号、广告、订阅或麦克风时长限制。
@@ -265,8 +265,10 @@ Windows x64 兼容版用到了 [YY-Thunks](https://github.com/Chuyu-Team/YY-Thun
 
 感谢 [AwAUI](https://github.com/AwAUI/AwAUI) 与 [AwA.Arc](https://github.com/AwAUI/AwA.Arc) 提供界面和图标，[.NET](https://github.com/dotnet/runtime) 与 [AotAnywhere](https://www.nuget.org/packages/StuDev.AotAnywhere) 提供原生工具链，[PipeWire](https://pipewire.org/) 提供 Linux 音频路由，[Opus](https://opus-codec.org/) 与 [Concentus](https://github.com/lostromb/concentus) 提供音频编解码，[libdatachannel](https://github.com/paullouisageneau/libdatachannel) 提供 WebRTC 支持。二维码、字体和安装包分别使用 [QRCoder](https://github.com/codebude/QRCoder)、[Noto](https://github.com/notofonts)、[AppImage](https://appimage.org/) 和 [Inno Setup](https://jrsoftware.org/isinfo.php)。
 
-## 开源与许可
+## 许可协议
 
-项目代码使用 [MIT](LICENSE)，详见[第三方说明](THIRD_PARTY.md)。本项目独立开发，与 AudioRelay 及 VB-Audio 无隶属关系。
+AudioRelaySharp 采用 [MIT + NO CLAUDE 许可证（MITNC-1.0）](LICENSE)。这份源码可用许可允许在遵守条款的前提下商用、修改和再分发。第 2 节明确排除了 Anthropic, PBC 及该节定义的其他主体。
+
+此前按 MIT 发布的[历史版本](https://github.com/mysteriousmy/AudioRelaySharp/tree/2ece8d4e00a01740ff3a79726bab0fd22efafd91)和已有贡献仍保留[原授权](licenses/AudioRelaySharp-legacy-MIT.txt)。依赖项沿用各自的[第三方许可](THIRD_PARTY.md)。本项目独立开发，与 AudioRelay 及 VB-Audio 无隶属关系。
 
 Windows 标准包附带由 [VB-Audio](https://www.vb-cable.com/) 提供的未修改 VB-CABLE 基础包。VB-CABLE 采用 Donationware 模式，欢迎[捐赠或购买许可](https://vb-audio.com/Services/licensing.htm)。机构部署请查阅原厂条款。

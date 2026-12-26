@@ -6,7 +6,7 @@ pkgrel=@PKGREL@
 pkgdesc='Stream desktop audio and microphones over a local network with PipeWire or PulseAudio'
 arch=('x86_64' 'aarch64')
 url='https://github.com/mysteriousmy/AudioRelaySharp'
-license=('MIT' 'BSD-3-Clause' 'OFL-1.1')
+license=(@PROJECT_LICENSES@ 'BSD-3-Clause' 'OFL-1.1')
 depends=('glibc' 'libgcc' 'libstdc++' 'icu' 'openssl' 'zlib' 'opus' 'libpulse'
          'fontconfig' 'libx11' 'libxext' 'libxi' 'libxrandr' 'libxkbcommon' 'wayland' 'hicolor-icon-theme')
 optdepends=('pipewire-audio: Native audio routing on PipeWire desktops'

@@ -1,6 +1,8 @@
 # Third-party components
 
-The original AudioRelaySharp sources are available under the [MIT license](LICENSE). Third-party components retain their own licenses. Notices for redistributed components are in [licenses](licenses/).
+AudioRelaySharp uses the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE). The [original MIT notice](licenses/AudioRelaySharp-legacy-MIT.txt) covers material previously released under MIT, including [dragove’s Android window insets fix](https://github.com/mysteriousmy/AudioRelaySharp/commit/822155b6935d5eabbef4d5b53f0b7025ee86ef07).
+
+Third-party components retain their own licenses. Notices for redistributed components are in [licenses](licenses/).
 
 | Component | License and source |
 | --- | --- |

@@ -4,7 +4,7 @@
 
 VB-CABLE is donationware by VB-Audio, available at [www.vb-cable.com](https://www.vb-cable.com/). All contributions are welcome. Please [donate or buy a license](https://vb-audio.com/Services/licensing.htm) if you find it useful.
 
-AudioRelaySharp 自身采用 MIT 许可证。VB-CABLE 是独立的可选组件，适用原厂许可。请在部署前了解[原厂分发条件](https://vb-audio.com/Services/licensing.htm)。公司、机构等环境中，若最终用户无法独立识别或支持 VB-CABLE，分发者须购买相应数量的许可。A+B 和 C+D 等附加产品不包含在内。
+AudioRelaySharp 自身采用 MITNC-1.0，详见随附的 `LICENSE` 文件。VB-CABLE 是独立的可选组件，适用原厂许可。请在部署前了解[原厂分发条件](https://vb-audio.com/Services/licensing.htm)。公司、机构等环境中，若最终用户无法独立识别或支持 VB-CABLE，分发者须购买相应数量的许可。A+B 和 C+D 等附加产品不包含在内。
 
 ## Use a phone as a Windows microphone
 

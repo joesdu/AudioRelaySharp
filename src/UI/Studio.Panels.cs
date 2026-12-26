@@ -166,7 +166,7 @@ public sealed partial class Studio
         if (Root?.Host is { } ui)
             body.Children.Add(D("split wrap runtime", D("row", I(A.Laptop), T("窗口后端","quiet"),
                 T(ui.Platform.PlatformName ?? "—","strong")), D("row",T("渲染器","quiet"),T(ui.BackendName,"strong"))));
-        body.Children.Add(D("split wrap",T($"AudioRelaySharp   /   {typeof(Studio).Assembly.GetName().Version?.ToString(3)}   ·   MIT","quiet"),
+        body.Children.Add(D("split wrap",T($"AudioRelaySharp   /   {typeof(Studio).Assembly.GetName().Version?.ToString(3)}   ·   MITNC-1.0","quiet"),
             T($"AwAUI  ·  Arc  ·  {RuntimeLabel}","tiny")));
     }
 

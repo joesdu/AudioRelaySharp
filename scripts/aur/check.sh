@@ -32,7 +32,7 @@ for arch in x86_64 aarch64; do
         cmp "$original/AudioRelaySharp" "$exe"
         diff -qr "$original/Web" "$app/Web"
         cmp AudioRelaySharp.desktop package/usr/share/applications/AudioRelaySharp.desktop
-        cmp "$original/LICENSE" "package/usr/share/licenses/$name/LICENSE"
+        cmp ../recipe/LICENSE "package/usr/share/licenses/$name/LICENSE"
         test -s package/usr/share/icons/hicolor/scalable/apps/AudioRelaySharp.svg
         test -s package/usr/share/icons/hicolor/128x128/apps/AudioRelaySharp.png
         test -s "package/usr/share/doc/$name/README.zh-CN.md"

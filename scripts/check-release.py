@@ -25,6 +25,10 @@ def require(valid, message):
         raise SystemExit(message)
 
 
+def check_notice(data, name, source):
+    require(data.get(name) == (ROOT / source).read_bytes(), f"Missing or outdated notice {name}")
+
+
 def check_files(names):
     require(len(names) == len(set(names)), "Duplicate archive entries")
     for name in names:
@@ -242,7 +246,8 @@ def verify(path, complete=False):
                 require((exe.external_attr >> 16) & 0o111, "Missing macOS executable bit")
                 macos.verify({k.removeprefix(contents): v for k, v in data.items() if k.startswith(contents)},
                              VERSION, MAC_MINIMUM)
-                for name in ("LICENSE", "THIRD_PARTY.md", "licenses/AwAUI.txt", "licenses/Opus.txt"):
+                for name in ("LICENSE", "THIRD_PARTY.md", "licenses/AudioRelaySharp-legacy-MIT.txt",
+                             "licenses/AwAUI.txt", "licenses/Opus.txt"):
                     require(data[contents + "Resources/Notices/" + name] == data[prefix + name],
                             f"Missing or inconsistent macOS notice {name}")
                 web_root = contents + "Resources/Web/"
@@ -254,7 +259,8 @@ def verify(path, complete=False):
                 check_android_library(binary, architecture)
                 native_opus.check_image(binary)
             require(not any(n.endswith(".dll") for n in data), "Unexpected managed Android DLL")
-            require(any(n.endswith("/AudioRelaySharp.txt") for n in data), "Missing Android notices")
+            check_notice(data, "assets/licenses/AudioRelaySharp.txt", "LICENSE")
+            check_notice(data, "assets/licenses/AudioRelaySharp-legacy-MIT.txt", "licenses/AudioRelaySharp-legacy-MIT.txt")
             return None
         if path.name.endswith("-source.zip"):
             expected = {prefix + f.relative_to(ROOT).as_posix() for f in source_files()}
@@ -280,7 +286,11 @@ def verify(path, complete=False):
             if prefix + CABLE in data:
                 require(hashlib.sha256(data[prefix+CABLE]).hexdigest() == CABLE_HASH, "VB-CABLE ZIP changed")
                 require(prefix+"VB-CABLE.md" in data, "Missing VB-Audio notice")
-    for name in ["LICENSE", "README.md", "README.zh-CN.md", "THIRD_PARTY.md", "licenses/AwAUI.txt",
+    for name in ("LICENSE", "licenses/AudioRelaySharp-legacy-MIT.txt"):
+        check_notice(data, prefix + name, name)
+    check_notice(data, prefix + "Web/AudioRelaySharp-LICENSE.txt", "LICENSE")
+    check_notice(data, prefix + "Web/AudioRelaySharp-legacy-MIT.txt", "licenses/AudioRelaySharp-legacy-MIT.txt")
+    for name in ["README.md", "README.zh-CN.md", "THIRD_PARTY.md", "licenses/AwAUI.txt",
                  "Web/index.html", "Web/processor.js", "Web/audio.js", "Web/transport.js",
                  "licenses/Opus.txt", "Web/opus.js", "Web/opus.wasm"]:
         require(prefix+name in data, f"Missing {name}")

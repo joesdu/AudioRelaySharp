@@ -263,4 +263,8 @@ Thanks to the contributors to [AwAUI](https://github.com/AwAUI/AwAUI) and [AwA.A
 
 ## License
 
-AudioRelaySharp is released under the [MIT License](LICENSE). Dependencies keep their [own licenses](THIRD_PARTY.md). The optional unchanged VB-CABLE package is donationware from [VB-Audio](https://www.vb-cable.com/). Please [support its authors and review the distribution terms](https://vb-audio.com/Services/licensing.htm). AudioRelaySharp is independent of AudioRelay and VB-Audio.
+AudioRelaySharp uses the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE). This source-available license permits commercial use, modification and redistribution under its terms. Section 2 excludes Anthropic, PBC and the other parties defined there.
+
+[Earlier versions](https://github.com/mysteriousmy/AudioRelaySharp/tree/2ece8d4e00a01740ff3a79726bab0fd22efafd91) and contributions already distributed under MIT retain their [original terms](licenses/AudioRelaySharp-legacy-MIT.txt). Dependencies keep their [own licenses](THIRD_PARTY.md).
+
+The optional unchanged VB-CABLE package is donationware from [VB-Audio](https://www.vb-cable.com/). Please [support its authors and review the distribution terms](https://vb-audio.com/Services/licensing.htm). AudioRelaySharp is independent of AudioRelay and VB-Audio.
