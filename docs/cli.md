@@ -34,9 +34,9 @@ AudioRelaySharp host on
 AudioRelaySharp requests
 ```
 
-Compare **both screens**, including device, direction and six-digit code. Replace `123456` with the actual code. Check pending requests on the other end as well.
+Compare **both screens**, including device, direction and six-digit code. Replace `123456` with the actual code. `Pair` needs a local decision. `Verify` means the other end needs to approve the connection. Check the code there.
 
-核对**两端**设备、方向和六位码，用实际数字替换 `123456`。另一端若也有请求，同样核对后允许。
+核对**两端**设备、方向和六位码，用实际数字替换 `123456`。`Pair` 需要在本机确认。看到 `Verify` 时，请到另一端核对并允许连接。
 
 ```sh
 AudioRelaySharp allow 123456

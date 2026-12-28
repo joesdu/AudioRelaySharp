@@ -64,10 +64,13 @@ try:
     left, right = [poll(r, lambda s: s["requests"])["requests"][0] for r in (a, b)]
     assert left["code"] == right["code"] and len(left["code"]) == 6
     a("allow", "0000000", ok=False)
-    for r in (a, b):
-        r("allow", left["code"])
+    a("allow", left["code"])
+    poll(a, lambda s: not s["requests"] and s["links"][0]["pairingCode"] == left["code"])
+    assert "Verify " + left["code"] in a("requests")["text"]
+    b("allow", right["code"])
     states = [poll(r, lambda s: s["links"] and s["links"][0]["received"] > 5) for r in (a, b)]
     first, second = [s["links"][0] for s in states]
+    assert first["pairingCode"] == second["pairingCode"] == ""
     assert first["sendCodec"] == "Opus256" and second["sendCodec"] == "Opus32", states
     assert first["transport"] == second["transport"] == "UDP"
     a("gain", first["key"], "send", "67")

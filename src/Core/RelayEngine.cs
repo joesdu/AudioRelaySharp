@@ -522,12 +522,12 @@ public sealed class RelayEngine : IDisposable
             }
             finally
             {
+                link.PairingCode = "";
                 promptTimeout.Cancel();
                 if (!response.IsCompleted) handshake.Cancel();
                 try { await response; } catch (Exception) { /* Original error propagates above. */ }
             }
         }
-        link.PairingCode = "";
         Welcome accepted;
         handshake.CancelAfter(8000);
         if (server)

@@ -7,7 +7,8 @@ public sealed record ActiveLink(string Key, string Name, string Identity, string
     bool Incoming, bool Browser, string Error, Route? Route, EncodingMode? SendCodec, string Transport,
     int Volume, int SendVolume, int RemoteVolume, bool Muted, bool SendMuted, bool Voice, int Level,
     int LatencyMs, int BufferMs, int Bitrate, long Sent, long Received, long Missing, long Late, long Repaired,
-    int RepairGroup, bool Interleaved, bool Congested, long Errors, long WireLoss, long Parity, long Stale, bool RoutingRequested)
+    int RepairGroup, bool Interleaved, bool Congested, long Errors, long WireLoss, long Parity, long Stale, bool RoutingRequested,
+    string PairingCode)
 {
     internal static ActiveLink From(Link link)
     {
@@ -18,7 +19,8 @@ public sealed record ActiveLink(string Key, string Name, string Identity, string
             r, r?.Send == true ? r.Transmit : null, m.Transport, m.Volume, m.SendVolume, m.PeerGain, m.Mute, m.MuteInput,
             m.MicSource || m.MicSink, m.HasAudio ? (int)(100 * Math.Max(m.Input, m.Output)) : 0, m.Rtt, q?.TargetMs ?? 0, m.Bitrate,
             m.Sent, m.Received, q?.Missing ?? 0, q?.Late ?? 0, q?.Recovered ?? 0,
-            m.RepairGroup, m.Interleaved, m.Congested, m.Errors, m.WireLoss, m.ParitySent, m.Stale, link.RoutingRequested);
+            m.RepairGroup, m.Interleaved, m.Congested, m.Errors, m.WireLoss, m.ParitySent, m.Stale, link.RoutingRequested,
+            link.PairingCode);
     }
 }
 
@@ -44,6 +46,17 @@ public sealed record ServiceStatus(string Name, string Fingerprint, int Port, bo
 
     internal string MicState => MicMuted ? "muted" : Links.Any(l => l.Connected && l.Voice) ? "live" : "idle";
 
+    // One end may already trust its local route. It still needs to show
+    // the code until the other end confirms its new source or sink.
+    internal IEnumerable<ActiveLink> AwaitingPeer => Links.Where(l => l.PairingCode.Length != 0 &&
+        !Requests.Any(p => p.Code == l.PairingCode));
+
+    internal IEnumerable<string> PairingPrompts()
+    {
+        foreach (var p in Requests) yield return $"Pair {p.Code}  {p.Name}  {p.Address}  {p.Description}";
+        foreach (var l in AwaitingPeer) yield return $"Verify {l.PairingCode} on the other device  {l.Name}  {l.Key}";
+    }
+
     public string Describe()
     {
         var b = new StringBuilder();
@@ -53,7 +66,7 @@ public sealed record ServiceStatus(string Name, string Fingerprint, int Port, bo
         b.AppendLine($"{Transport}  •  {Client.Codec.Label()}  •  uplink {Client.Uplink?.Label() ?? "same"}  •  buffer {(Client.BufferMs == 0 ? "auto" : $"{Client.BufferMs} ms")}  •  FEC {Repair}");
         b.AppendLine($"Voice  {Voice.Preset}  •  {Voice.Model}");
         foreach (string url in WebAddresses) b.AppendLine(url);
-        foreach (var p in Requests) b.AppendLine($"Pair {p.Code}  {p.Name}  {p.Address}  {p.Description}");
+        foreach (var prompt in PairingPrompts()) b.AppendLine(prompt);
         foreach (var l in Links)
         {
             b.AppendLine($"{l.Key}  {l.Name}  {l.Phase}  {l.Error}");

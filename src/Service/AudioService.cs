@@ -147,8 +147,7 @@ public sealed class AudioService(RelayEngine engine, Func<bool, Task> web)
                     return new(true, status.Describe(), status);
                 case ["requests"]:
                     var pending = Snapshot();
-                    return new(true, string.Join('\n', pending.Requests.Select(p =>
-                        $"{p.Code}  {p.Name}  {p.Address}  {p.Description}")), pending);
+                    return new(true, string.Join('\n', pending.PairingPrompts()), pending);
                 case ["saved"]:
                     return new(true, string.Join('\n', Config.Saved.Select(x => $"{x.Key}  {x.Name}")), Snapshot());
                 case ["devices"]:

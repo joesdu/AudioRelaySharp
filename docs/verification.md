@@ -8,7 +8,7 @@
 - A fresh Windows 7 SP1 x64 guest used a Penryn CPU profile and an isolated Intel HDA endpoint. The [rehearsal installer](https://github.com/mysteriousmy/AudioRelaySharp/actions/runs/52363124116) installed the Compatible edition, and the installed EXE matched the ZIP byte for byte. WASAPI loopback returned 998 audible blocks out of 999. The local service started, changed codecs, imported all three optional models offline, played processed mic tests with GTCRN and DeepFilterNet 3, opened Studio, reflected a model change back to the CLI, shut down and uninstalled. No VB-CABLE driver was installed in this test.
 - A 56-column pseudo-terminal checked mic mute, wrapped model URLs, long command entry and exit from the interactive dashboard. The redirected line interface is covered by [service.py](../tests/Linux/service.py).
 - Separate 0.3.5 and 0.6.0 engines exchanged Opus 128 over UDP and TCP, with each taking a turn as host. Duplex connections fell back to one quality and did not negotiate repair. Chromium used a synthetic microphone to run 128/10 kbps over WebRTC and 10/256, PCM/32 and 64/PCM over WSS. A simulated release with English and Chinese notes tested the update dialog, package selection and scrolling on narrow windows.
-- The Android x86_64 emulator tested TCP via ADB reverse, duplex 128/32, mic mute, permission prompts, the notification, Quick Settings tile, floating control, recording and playback, a host-confirmed sidetone fix, model download and offline import. This checks software paths. Physical headsets, actual mobile power consumption, acoustic quality, Windows audio drivers and macOS device permissions need real hardware validation.
+- An Android 8.0 (API 26) x86_64 emulator connected to a Linux host over ADB reverse with duplex Opus 128 kbps, confirmed matching codes on both devices and used the notification controls to resume audio, mute the microphone and disconnect in the background. The Android 16 (API 36) x86_64 emulator tested TCP via ADB reverse, duplex 128/32, mic mute, permission prompts, the notification, Quick Settings tile, floating control, recording and playback, a host-confirmed sidetone fix, model download and offline import. This checks software paths. Physical headsets, actual mobile power consumption, acoustic quality, Windows audio drivers and macOS device permissions need real hardware validation.
 
 ### Repeatable UDP loss test
 
@@ -40,7 +40,7 @@ BenchmarkDotNet 0.15.8 on Linux x64, Intel Core Ultra 7 270K Plus. A warmed oper
 
 These are average CPU costs for one steady stream in a local harness. Model hops span multiple audio blocks. The means exclude startup, rendering, device I/O and network delay. NativeAOT, ARM devices, slow CPUs and several simultaneous streams may behave differently.
 
-以上数据来自本机测试。14,000 帧的注入测试中，10 ms 缓冲恢复了 400 个缺包中的 184 个，25 ms 缓冲恢复了 368 个，均有额外修复流量。模型对照检查数值一致性，表中的微秒数为处理一块音频的平均耗时。端到端延迟还包括算法窗口、音频设备和网络。Android 使用模拟器验证。
+以上数据来自本机测试。14,000 帧的注入测试中，10 ms 缓冲恢复了 400 个缺包中的 184 个，25 ms 缓冲恢复了 368 个，均有额外修复流量。模型对照检查数值一致性，表中的微秒数为处理一块音频的平均耗时。端到端延迟还包括算法窗口、音频设备和网络。Android 8.0 和 16 使用 x86_64 模拟器验证。Android 8.0 已跑通 USB 直连的双向配对和传输，以及通知栏的继续、闭麦和停止操作。
 
 ## 0.3.5 Touch and trackpad scrolling · 触屏与触控板滚动
 

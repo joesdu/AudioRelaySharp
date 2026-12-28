@@ -517,9 +517,15 @@ public sealed class NetworkTests
         first.Disconnect();
         Until(() => c.Links.Length == 0 && s.Links.Length == 0);
         var second = c.Connect(t, route with { Source = "mic" });
-        Until(() => c.Requests.Length > 0);
+        // The two halves of the handshake resume independently after
+        // the offer. Wait for both displays before comparing their codes.
+        Until(() => c.Requests.Length > 0 && s.Links is [{ PairingCode.Length: > 0 }]);
         var pending = c.Requests.Single();
         Assert.AreEqual(pending.Code, s.Links.Single().PairingCode);
+        var status = ServiceStatus.Read(s);
+        Assert.AreEqual(0, status.Requests.Length);
+        Assert.AreEqual(pending.Code, status.AwaitingPeer.Single().PairingCode);
+        StringAssert.Contains(status.Describe(), "Verify " + pending.Code);
         c.ForgetAll();
         pending.Answer(true);
         Until(() => c.Links.Length == 0 && s.Links.Length == 0);

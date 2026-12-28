@@ -248,6 +248,7 @@ public static class Terminal
         else
         {
             foreach (var r in s.Requests.Take(3)) Line($"  {r.Code}  {r.Name} {r.Address}   :allow {r.Code} / :deny {r.Code}", "1;33");
+            foreach (var l in s.AwaitingPeer.Take(3)) Line($"  {l.PairingCode}  Verify on the other device  {l.Name}", "1;33");
             if (s.Links.Length == 0) Line($"  {s.Client.Codec.Label()}  •  {s.Transport}  •  FEC {s.Repair}   :connect IP headset", "90");
             int start = Math.Max(0, selected - Math.Max(0, (height - row - 4) / 2));
             for (int i = start; i < s.Links.Length && row + 2 < height; i++)
