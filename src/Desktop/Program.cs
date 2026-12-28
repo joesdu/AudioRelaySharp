@@ -1,14 +1,6 @@
-using AwAUI;
-using AwAUI.Desktop;
-using AwAUI.Graphics;
-using AwAUI.Platform;
-using AwAUI.UI;
 using Relay;
-#if WIN32_DESKTOP
-using PlatformRenderer = AwAUI.Rhi.D3D11.D3D11Renderer;
-#elif !MACOS_DESKTOP
-using PlatformRenderer = AwAUI.Rhi.Gles.GlesRenderer;
-#endif
+using WowUI.Desktop;
+using WowUI.Platform.Abstractions;
 
 static IAudioBackend CreateBackend(Func<bool>? english = null)
 {
@@ -133,12 +125,11 @@ if (instance == null) return 0;
 var profile = new Profile(home);
 using var engine = new RelayEngine(profile, CreateBackend(() => profile.Read.English));
 using var web = new WebAccess(engine);
-TrayIcon? tray = null;
 bool exiting = false;
-StudioHost host = null!;
-host = new StudioHost(engine)
+
+StudioHost host = new(engine)
 {
-    MountWindow = Mount, Web = web.Set,
+    Web = web.Set,
 #if MACOS_DESKTOP
     Prepare = MacPermissions.Prepare,
 #endif
@@ -146,13 +137,13 @@ host = new StudioHost(engine)
     Cable = CableInstaller.Create(profile, engine.Backend, allowDownload: true),
 #endif
 };
+
 try
 {
     if (OperatingSystem.IsWindows()) WasapiBackend.timeBeginPeriod(1);
     try
     {
 #if WIN32_DESKTOP
-        // Complete a pending driver install before an auto-started host can accept requests.
         if (profile.Read.PendingCable16)
         {
             try { CableRoute.ApplyPending(profile, engine.Backend.Devices()); }
@@ -164,105 +155,116 @@ try
     }
     catch (Exception e)
     {
-        profile.Update(cfg=>cfg with { Web = false });
+        profile.Update(cfg => cfg with { Web = false });
         engine.Report(e.Message);
     }
-#if MACOS_DESKTOP
-    // Let AwAUI's AppKit host choose Metal or the requested software backend.
-    return AwAppBuilder.Create().ConfigureFonts(StudioApp.RegisterFallback).RunApplication(new StudioApp(host), args);
-#else
-    using var renderer = VulkanFirstRenderer.Create(static () => PlatformRenderer.CreateDeferred(),
-        !DesktopPlatform.IsGpuRendererEnabled || AppLaunchOptions.SoftwareRendererRequested);
-    using var windowIcon = LoadWindowIcon();
-    return AwAppBuilder.Create().UseRenderer(renderer).ConfigureFonts(StudioApp.RegisterFallback)
+
+    var builder = WowUIDesktopApplication.CreateSlimBuilder(args);
+    DesktopStudioPlatform.ApplyInitialWindowSize(builder.Window);
+    builder.Window.ChromeMode = Studio.CustomTitleBar ? WindowChromeMode.Borderless : WindowChromeMode.System;
+    builder.Window.Fonts = Studio.CreateFontOptions();
+    builder.Window.UseNativeMacOsTrafficLights = true;
+    builder.Window.ConfigureNativeWindow = win =>
+    {
+        if (OperatingSystem.IsWindows()) DesktopStudioPlatform.ApplyWin32WindowIcon(win.NativeWindowHandle);
+    };
+
+    using var app = builder.Build();
+    return app.Run(session =>
+    {
+        var platform = new DesktopStudioPlatform(session);
+        host.PlatformServices = platform;
+        platform.ApplyDarkMode(profile.Read.Dark);
+
 #if LINUX_DESKTOP
-        .UseClientSideWindowDecorations().UseAppId("AudioRelaySharp")
+        LinuxDesktop.Mount(host, session, instance.Name);
 #endif
-        .UseWindow(options => options.Icon = windowIcon)
-        .ConfigureHost((ui, context) => LogRenderer(ui, renderer, context.Platform.Name))
-        .RunApplication(new StudioApp(host), args);
-#endif
+        SetupTray(session, platform, profile, engine, host, ref exiting);
+
+        using var studio = new Studio(host);
+        session.Mount(studio, ownsComponent: false);
+
+        return session.Run();
+    });
 }
 finally
 {
-    tray?.Dispose();
-    if (OperatingSystem.IsWindows()) WasapiBackend.timeEndPeriod(1);
+    if (OperatingSystem.IsWindows()) WasapiBackend.timeBeginPeriod(1);
 }
 
-#if !MACOS_DESKTOP
-static Bitmap LoadWindowIcon()
+static void SetupTray(
+    WowUIDesktopSession session,
+    DesktopStudioPlatform platform,
+    Profile profile,
+    RelayEngine engine,
+    StudioHost host,
+    ref bool exiting)
 {
-    using var stream = typeof(Program).Assembly.GetManifestResourceStream("Relay.Window.png")!;
-    var bytes = new byte[stream.Length];
-    stream.ReadExactly(bytes);
-    return AwAUI.Imaging.PngCodec.Decode(bytes);
-}
-
-static void LogRenderer(UIHost ui, RenderBackend renderer, string platform)
-{
-    if (!OperatingSystem.IsLinux()) return;
-    string? path = Environment.GetEnvironmentVariable("AWAUI_LINUX_LOG");
-    bool debug = Environment.GetEnvironmentVariable("AWAUI_X11_DEBUG") == "1";
-    if (string.IsNullOrWhiteSpace(path) && !debug) return;
-    var device = renderer.GetFeature<AwAUI.Rhi.Vulkan.VulkanRenderBackend>()?.Device;
-    string message = $"[{DateTime.UtcNow:O}] [AudioRelaySharp] renderer: {ui.BackendName} backend: {platform}";
-    if (device != null) message += $" device '{device.Name}'";
-    if (renderer is VulkanFirstRenderer { FallbackReason: { } reason }) message += $" (Vulkan unavailable: {reason})";
-    if (debug) Console.Error.WriteLine(message);
-    if (string.IsNullOrWhiteSpace(path)) return;
-    try { File.AppendAllText(path, message + Environment.NewLine); }
-    catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { }
-}
-
-#endif
-
-void Mount(Window win)
-{
-#if LINUX_DESKTOP
-    LinuxDesktop.Mount(host, win, instance.Name);
-#endif
     try
     {
-        var provider = Application.Current!.Platform.Tray;
-        if (!provider.IsSupported || tray != null) return;
-        tray = provider.Create();
-        tray.Title = tray.ToolTip = "AudioRelaySharp";
+        var tray = session.Platform.SystemTray;
+        if (!tray.IsSupported) return;
+        tray.SetTooltip("AudioRelaySharp");
         var icon = new byte[32 * 32 * 4];
-        int[] heights = [5,10,14,7,11,4];
+        int[] heights = [5, 10, 14, 7, 11, 4];
         for (int x = 0; x < 32; x++)
         for (int y = 0; y < 32; y++)
         {
-            int p = (y * 32 + x)*4;
-            if (x == 0 || x == 31 || (x-1)%5 >= 3 || Math.Abs(y - 16) > heights[(x-1)/5]) continue;
-            icon[p] = 86; icon[p+1] = 226; icon[p+2] = 194; icon[p+3] = 255;
+            int p = (y * 32 + x) * 4;
+            if (x == 0 || x == 31 || (x - 1) % 5 >= 3 || Math.Abs(y - 16) > heights[(x - 1) / 5]) continue;
+            icon[p] = 86; icon[p + 1] = 226; icon[p + 2] = 194; icon[p + 3] = 255;
         }
-        tray.Icon = Bitmap.FromRgbaUnpremultiplied(icon, new PixelSize(32,32));
-        void Show() { if (!win.IsVisible) win.Show(); win.Activate(); }
-        tray.Clicked += Show;
-        var menu = new NativeMenu();
+        tray.SetIcon(new TrayIconImage(32, 32, icon));
+
         string L(string s) => profile.Read.English ? Words.En(s) : s;
-        menu.Items.Add(new NativeMenuItem(L("打开传输台"),Show));
-        menu.Items.Add(new NativeMenuItem(L("全部静音"),()=> engine.SetPaused(true)));
-        menu.Items.Add(new NativeMenuItem(L("恢复声音"),()=> engine.SetPaused(false)));
-        menu.Items.Add(new NativeMenuItem(L("断开全部连接"),()=> { foreach (var l in engine.Links) l.Disconnect(); }));
-        menu.Items.Add(NativeMenuItem.Separator());
-        menu.Items.Add(new NativeMenuItem(L("退出"),()=> { exiting = true; win.Close(); }));
-        tray.Menu = menu;
-        tray.IsVisible = true;
-        host.TrayAvailable = true;
-        win.ClosingRequested += e =>
+        tray.SetMenu(
+        [
+            TrayMenuItem.Action("open", L("打开传输台")),
+            TrayMenuItem.Action("mute", L("全部静音")),
+            TrayMenuItem.Action("unmute", L("恢复声音")),
+            TrayMenuItem.Action("disconnect", L("断开全部连接")),
+            TrayMenuItem.Separator(),
+            TrayMenuItem.Action("exit", L("退出"))
+        ]);
+
+        bool localExiting = exiting;
+        tray.Clicked += _ => session.Dispatcher.Post(() => platform.ShowWindow());
+        tray.MenuItemActivated += id => session.Dispatcher.Post(() =>
         {
-            if (profile.Read.Tray && !exiting && !e.IsProgrammatic) { e.Cancel = true; win.Hide(); }
-        };
+            switch (id)
+            {
+                case "open": platform.ShowWindow(); break;
+                case "mute": engine.SetPaused(true); break;
+                case "unmute": engine.SetPaused(false); break;
+                case "disconnect":
+                    foreach (var l in engine.Links) l.Disconnect();
+                    break;
+                case "exit":
+                    localExiting = true;
+                    session.Window.RequestClose();
+                    break;
+            }
+        });
+        if (tray.Show())
+        {
+            host.TrayAvailable = true;
+            session.Closing += e =>
+            {
+                if (profile.Read.Tray && !localExiting && e.Reason == WindowCloseReason.User)
+                {
+                    e.Cancel = true;
+                    platform.HideWindow();
+                }
+            };
+        }
     }
     catch (Exception e) { engine.Report("托盘不可用 · " + e.Message); }
 }
 
-
 static FileStream? TryClaim(string home)
 {
-    string path = Path.Combine(home,"instance.lock");
-    try { return new FileStream(path,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None); }
+    string path = Path.Combine(home, "instance.lock");
+    try { return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
     catch (IOException) when (File.Exists(path))
     {
 #if LINUX_DESKTOP

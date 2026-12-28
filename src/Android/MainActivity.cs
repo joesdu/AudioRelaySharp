@@ -4,73 +4,89 @@ using Android.Content.PM;
 using Android.Media.Projection;
 using Android.Net.Wifi;
 using Android.OS;
-using AwAUI.Android;
-using AwAUI.Graphics;
-using AwAUI.Rhi.Gles;
-using AwAUI.UI;
+using Android.Views;
+using WowUI.Core;
+using WowUI.Layout;
+using WowUI.Mobile;
+using WowUI.Mobile.Android;
+using WowUI.Platform.Abstractions;
+using WowUI.Platform.Mobile;
+using WowUI.Platform.Mobile.Android;
+using WowUI.Rendering.Abstractions;
+using WowUI.Style;
 using Permission = Android.Content.PM.Permission;
-using AwAUI;
-using AwAUI.Platform;
-using App = AwAUI.UI.Application;
 
 namespace Relay;
 
-[Activity(Name="org.audiorelaysharp.app.MainActivity", Label="AudioRelaySharp", MainLauncher=true,
-    Exported=true, LaunchMode=LaunchMode.SingleTask,
-    ConfigurationChanges=ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.KeyboardHidden |
-    ConfigChanges.SmallestScreenSize | ConfigChanges.ScreenLayout | ConfigChanges.UiMode | ConfigChanges.FontScale)]
-public sealed class MainActivity : AwAUIActivity
+[Activity(
+    Name = "org.audiorelaysharp.app.MainActivity",
+    Label = "AudioRelaySharp",
+    Theme = "@android:style/Theme.DeviceDefault.NoActionBar",
+    MainLauncher = true,
+    Exported = true,
+    LaunchMode = LaunchMode.SingleTask,
+    ConfigurationChanges = DefaultConfigurationChanges | ConfigChanges.FontScale)]
+public sealed class MainActivity : WowUiAndroidActivity
 {
     internal static RelayEngine? Engine;
     internal static AndroidAudio? AudioBackend;
-    TaskCompletionSource<bool>? record;
-    TaskCompletionSource<Intent?>? projectionGrant;
-    WifiManager.MulticastLock? wifi;
-    RenderBackend? renderer;
-    const int MicRequest=221, LocalRequest=222, ScreenRequest=223;
-    protected override App CreateApplication(AppHostContext context)
+    private TaskCompletionSource<bool>? _record;
+    private TaskCompletionSource<Intent?>? _projectionGrant;
+    private WifiManager.MulticastLock? _wifi;
+    private Studio? _studio;
+    private AndroidStudioPlatform? _studioPlatform;
+    private const int MicRequest = 221, LocalRequest = 222, ScreenRequest = 223;
+
+    protected override void ConfigureApplication(WowUIMobileApplicationBuilder builder)
+    {
+        builder.ConfigureMobile(m =>
+        {
+            m.Platform = TargetPlatformKind.Android;
+        });
+    }
+
+    protected override WowUIMobileSession CreateSession(WowUIMobileApplication app)
     {
         if (Engine == null)
         {
             var profile = new Profile(FilesDir!.AbsolutePath);
             AudioBackend = new AndroidAudio(ApplicationContext!, profile);
-            Engine = new RelayEngine(profile,AudioBackend);
-            // Android requires a visible activity and fresh consent for some capture modes.
-            // Reopening the app must never silently start a recording.
-            profile.Update(c=>c with { Host=false, AutoStart=false, Web=false });
+            Engine = new RelayEngine(profile, AudioBackend);
+            profile.Update(c => c with { Host = false, AutoStart = false, Web = false });
         }
-        return new StudioApp(new StudioHost(Engine)
+
+        var session = app.CreateSession();
+        _studioPlatform = new AndroidStudioPlatform(this, session, PlatformHost!);
+        var host = new StudioHost(Engine)
         {
-            Prepare = Prepare, StopService = StopAudio, ApplyDarkMode = SetBarContrast
-        });
+            Prepare = Prepare,
+            StopService = StopAudio,
+            ApplyDarkMode = SetBarContrast,
+            PlatformServices = _studioPlatform
+        };
+        _studio = new Studio(host);
+        session.Mount(_studio, ownsComponent: false);
+        return session;
     }
 
-    void SetBarContrast(bool dark)
+    protected override void OnSessionCreated(WowUIMobileSession session)
+    {
+        base.OnSessionCreated(session);
+        SetBarContrast(Engine?.Profile.Read.Dark ?? true);
+    }
+
+    protected override void OnFrameRendered(string reason, WowUI.Rendering.Abstractions.FrameMetrics frame)
+    {
+        _studioPlatform?.NotifyFrameCompleted();
+        base.OnFrameRendered(reason, frame);
+    }
+
+    private void SetBarContrast(bool dark)
     {
         if (!OperatingSystem.IsAndroidVersionAtLeast(30)) return;
-        const int lightBars = (int)(Android.Views.WindowInsetsControllerAppearance.LightStatusBars |
-                                    Android.Views.WindowInsetsControllerAppearance.LightNavigationBars);
-        // The first theme callback can precede decor creation. OnResume reapplies it.
+        const int lightBars = (int)(WindowInsetsControllerAppearance.LightStatusBars |
+                                    WindowInsetsControllerAppearance.LightNavigationBars);
         Window?.PeekDecorView()?.WindowInsetsController?.SetSystemBarsAppearance(dark ? 0 : lightBars, lightBars);
-    }
-
-    protected override void Configure(AndroidAppBuilder builder)
-    {
-        builder.ConfigureFonts(StudioApp.RegisterFallback);
-        // An emulator without usable Vulkan may still report a valid GLES
-        // context that presents black frames. Keep its bitmap fallback.
-        bool emulator = Build.Hardware?.Contains("ranchu") == true || Build.Fingerprint?.Contains("generic") == true;
-        renderer = VulkanFirstRenderer.Create(() =>
-            emulator ? new AndroidBitmapRenderer(Platform!) : GlesRenderer.CreateDeferred());
-        builder.UseRenderer(renderer);
-        if (renderer is VulkanFirstRenderer preferred)
-            builder.ConfigureHost(ui => AndroidFrameCheck.Attach(ui, Platform!.CurrentWindow!.View, preferred));
-    }
-
-    protected override void OnDestroy()
-    {
-        try { base.OnDestroy(); }
-        finally { renderer?.Dispose(); }
     }
 
     protected override void OnCreate(Bundle? state)
@@ -79,93 +95,165 @@ public sealed class MainActivity : AwAUIActivity
         List<string> permissions = [];
         if (OperatingSystem.IsAndroidVersionAtLeast(37)) permissions.Add(Android.Manifest.Permission.AccessLocalNetwork);
         if (OperatingSystem.IsAndroidVersionAtLeast(33)) permissions.Add(Android.Manifest.Permission.PostNotifications);
-        var missing = permissions.Where(p=>CheckSelfPermission(p)!=Permission.Granted).ToArray();
-        if (missing.Length > 0) RequestPermissions(missing,LocalRequest);
+        var missing = permissions.Where(p => CheckSelfPermission(p) != Permission.Granted).ToArray();
+        if (missing.Length > 0) RequestPermissions(missing, LocalRequest);
     }
+
     protected override void OnResume()
     {
         base.OnResume();
         if (Engine != null) SetBarContrast(Engine.Profile.Read.Dark);
         if (ApplicationContext?.GetSystemService(WifiService) is WifiManager manager)
         {
-            wifi ??= manager.CreateMulticastLock("AudioRelaySharp.discovery");
-            if (wifi?.IsHeld == false) wifi.Acquire();
+            _wifi ??= manager.CreateMulticastLock("AudioRelaySharp.discovery");
+            if (_wifi?.IsHeld == false) _wifi.Acquire();
         }
         Engine?.Radar?.Refresh();
     }
+
     protected override void OnPause()
     {
-        if (wifi?.IsHeld == true) wifi.Release();
+        if (_wifi?.IsHeld == true) _wifi.Release();
         base.OnPause();
     }
 
-    async Task Prepare(string source)
+    protected override void OnDestroy()
+    {
+        _studio?.Dispose();
+        _studio = null;
+        _studioPlatform = null;
+        base.OnDestroy();
+    }
+
+    private async Task Prepare(string source)
     {
         if (OperatingSystem.IsAndroidVersionAtLeast(37) && CheckSelfPermission(Android.Manifest.Permission.AccessLocalNetwork) != Permission.Granted)
         {
-            RequestPermissions([Android.Manifest.Permission.AccessLocalNetwork],LocalRequest);
+            RequestPermissions([Android.Manifest.Permission.AccessLocalNetwork], LocalRequest);
             throw new InvalidOperationException("请允许访问局域网后重试");
         }
         if (source != "off" && CheckSelfPermission(Android.Manifest.Permission.RecordAudio) != Permission.Granted)
         {
-            if (record != null) throw new InvalidOperationException("正在等待录音权限");
-            record = new();
-            RequestPermissions([Android.Manifest.Permission.RecordAudio],MicRequest);
-            if (!await record.Task) throw new InvalidOperationException("需要录音权限，请在系统设置中允许");
+            if (_record != null) throw new InvalidOperationException("正在等待录音权限");
+            _record = new();
+            RequestPermissions([Android.Manifest.Permission.RecordAudio], MicRequest);
+            if (!await _record.Task) throw new InvalidOperationException("需要录音权限，请在系统设置中允许");
         }
         Intent? grant = null;
         if (source == "monitor" && AudioBackend!.Projection == null)
         {
             if (!OperatingSystem.IsAndroidVersionAtLeast(29)) throw new NotSupportedException("系统内录需要 Android 10 或更高版本");
             var manager = (MediaProjectionManager)GetSystemService(MediaProjectionService)!;
-            if (projectionGrant != null) throw new InvalidOperationException("请先完成系统授权");
-            projectionGrant = new();
-            StartActivityForResult(manager.CreateScreenCaptureIntent(),ScreenRequest);
-            grant = await projectionGrant.Task ?? throw new InvalidOperationException("未授权系统内录");
+            if (_projectionGrant != null) throw new InvalidOperationException("请先完成系统授权");
+            _projectionGrant = new();
+            StartActivityForResult(manager.CreateScreenCaptureIntent(), ScreenRequest);
+            grant = await _projectionGrant.Task ?? throw new InvalidOperationException("未授权系统内录");
         }
         var result = new TaskCompletionSource<bool>();
         Relay.AudioService.Ready = result;
-        var intent = new Intent(this,typeof(AudioService));
-        intent.PutExtra("source",source);
-        if (grant != null) intent.PutExtra("grant",grant);
+        var intent = new Intent(this, typeof(AudioService));
+        intent.PutExtra("source", source);
+        if (grant != null) intent.PutExtra("grant", grant);
         StartForegroundService(intent);
         await result.Task.WaitAsync(TimeSpan.FromSeconds(6));
     }
 
-    void StopAudio() => StopService(new Intent(this,typeof(AudioService)));
+    private void StopAudio() => StopService(new Intent(this, typeof(AudioService)));
 
     protected override void OnActivityResult(int requestCode, Result resultCode, Intent? data)
     {
-        base.OnActivityResult(requestCode,resultCode,data);
+        base.OnActivityResult(requestCode, resultCode, data);
         if (requestCode != ScreenRequest) return;
-        var grant=projectionGrant;
-        projectionGrant=null;
-        grant?.TrySetResult(resultCode==Result.Ok?data:null);
+        var grant = _projectionGrant;
+        _projectionGrant = null;
+        grant?.TrySetResult(resultCode == Result.Ok ? data : null);
     }
+
     public override void OnRequestPermissionsResult(int requestCode, string[] permissions, Permission[] grantResults)
     {
-        base.OnRequestPermissionsResult(requestCode,permissions,grantResults);
+        base.OnRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == MicRequest)
         {
-            var pending=record;
-            record=null;
-            pending?.TrySetResult(grantResults.FirstOrDefault(Permission.Denied)==Permission.Granted);
+            var pending = _record;
+            _record = null;
+            pending?.TrySetResult(grantResults.FirstOrDefault(Permission.Denied) == Permission.Granted);
         }
         if (requestCode == LocalRequest) Engine?.Radar?.Refresh();
     }
+
+    private sealed class AndroidStudioPlatform(Activity activity, WowUIMobileSession session, MobilePlatformHost host) : IStudioPlatformServices
+    {
+        private Action? _frameCompleted;
+        public void NotifyFrameCompleted() => _frameCompleted?.Invoke();
+
+        public IClipboard Clipboard => host.Clipboard;
+
+        public Task<bool> LaunchUriAsync(Uri uri)
+        {
+            try
+            {
+                var intent = new Intent(Intent.ActionView, Android.Net.Uri.Parse(uri.AbsoluteUri));
+                intent.AddFlags(ActivityFlags.NewTask);
+                activity.StartActivity(intent);
+                return Task.FromResult(true);
+            }
+            catch (Exception)
+            {
+                return Task.FromResult(false);
+            }
+        }
+
+        public void Post(Action action) => session.Dispatcher.Post(action);
+        public void RequestFrame() => session.Pipeline.RequestFrame();
+        public bool IsVisible => true;
+        public bool PrefersReducedMotion => false;
+        public float ViewportWidth => host.CurrentMetrics.LogicalWidth;
+        public float ViewportHeight => host.CurrentMetrics.LogicalHeight;
+        public float ScaleFactor => host.CurrentMetrics.ScaleFactor;
+        public string PlatformName => "Android";
+        public string RendererName => session.Backend.BackendName;
+        public bool HasBackButton => true;
+        public event Action? BackRequested { add { } remove { } }
+        public event Action? FrameCompleted
+        {
+            add => _frameCompleted += value;
+            remove => _frameCompleted -= value;
+        }
+        public IWindowChromeController? Chrome => null;
+        public void HideWindow() => activity.MoveTaskToBack(true);
+        public void ShowWindow() { }
+        public bool MinimizeToBackground { get; set; }
+        public void ApplyDarkMode(bool dark)
+        {
+            if (activity is MainActivity ma) ma.SetBarContrast(dark);
+        }
+        public void EnableOverlayScrollbar() => session.Pipeline.EnableAutoFadingScrollbars = true;
+        public NodeArena? Arena => session.Arena;
+        public LayoutStyleTable? LayoutTable => LayoutStyleTable.For(session.Arena);
+        public VectorPathTable? VectorPaths => VectorPathTable.For(session.Arena);
+        public AnimationController? Animations => session.Pipeline.Animations;
+        public TextInputStateTable? TextInputs => TextInputStateTable.For(session.Arena);
+        public ITextMeasurer? TextMeasurer => session.Pipeline.TextMeasurer;
+        public RenderFramePipeline? Pipeline => session.Pipeline;
+        public IDisposable SubscribeWindowState(Action handler) => new StudioCallbackDisposable(() => { });
+        public IDisposable SubscribeFocusExit(Action handler) => new StudioCallbackDisposable(() => { });
+        public void SetWindowMaximizedHitRect(Func<LayoutRect?>? provider) { }
+    }
 }
 
-[Service(Name="org.audiorelaysharp.app.AudioService", Exported=false,
-    ForegroundServiceType=ForegroundService.TypeMediaPlayback|ForegroundService.TypeMicrophone|ForegroundService.TypeMediaProjection)]
+[Service(
+    Name = "org.audiorelaysharp.app.AudioService",
+    Exported = false,
+    ForegroundServiceType = ForegroundService.TypeMediaPlayback | ForegroundService.TypeMicrophone | ForegroundService.TypeMediaProjection)]
 public sealed class AudioService : Service
 {
     internal static TaskCompletionSource<bool>? Ready;
-    ForegroundService types;
-    const string Channel = "relay-active";
-    PowerManager.WakeLock? wake;
-    Timer? idle;
-    long lastBusy;
-    ProjectionCallback? callback;
+    private ForegroundService _types;
+    private const string Channel = "relay-active";
+    private PowerManager.WakeLock? _wake;
+    private Timer? _idle;
+    private long _lastBusy;
+    private ProjectionCallback? _callback;
 
     public override IBinder? OnBind(Intent? intent) => null;
     public override StartCommandResult OnStartCommand(Intent? intent, StartCommandFlags flags, int startId)
@@ -178,7 +266,7 @@ public sealed class AudioService : Service
         try
         {
             var manager = (NotificationManager)GetSystemService(NotificationService)!;
-            manager.CreateNotificationChannel(new Android.App.NotificationChannel(Channel,"音频传输",NotificationImportance.Low));
+            manager.CreateNotificationChannel(new NotificationChannel(Channel, "音频传输", NotificationImportance.Low));
             if (intent?.Action == "pause")
             {
                 MainActivity.Engine.SetPaused(!MainActivity.Engine.Paused);
@@ -190,90 +278,90 @@ public sealed class AudioService : Service
             MainActivity.Engine.PauseChanged += Refresh;
             if (OperatingSystem.IsAndroidVersionAtLeast(29))
             {
-                types |= ForegroundService.TypeMediaPlayback;
-                if (source == "monitor") types |= ForegroundService.TypeMediaProjection;
-                else if (source != "off" && OperatingSystem.IsAndroidVersionAtLeast(30)) types |= ForegroundService.TypeMicrophone;
-                StartForeground(42,notification!,types);
+                _types |= ForegroundService.TypeMediaPlayback;
+                if (source == "monitor") _types |= ForegroundService.TypeMediaProjection;
+                else if (source != "off" && OperatingSystem.IsAndroidVersionAtLeast(30)) _types |= ForegroundService.TypeMicrophone;
+                StartForeground(42, notification!, _types);
             }
-            else StartForeground(42,notification!);
+            else StartForeground(42, notification!);
             if (source == "monitor" && MainActivity.AudioBackend!.Projection == null)
             {
                 var projectionManager = (MediaProjectionManager)GetSystemService(MediaProjectionService)!;
                 var data = (OperatingSystem.IsAndroidVersionAtLeast(33) ? intent?.GetParcelableExtra("grant", Java.Lang.Class.FromType(typeof(Intent))) : intent?.GetParcelableExtra("grant")) as Intent ?? throw new InvalidOperationException("缺少系统授权");
-                var projection = projectionManager.GetMediaProjection((int)Result.Ok,data)!;
-                callback = new ProjectionCallback();
-                projection.RegisterCallback(callback,new Handler(Looper.MainLooper!));
+                var projection = projectionManager.GetMediaProjection((int)Result.Ok, data)!;
+                _callback = new ProjectionCallback();
+                projection.RegisterCallback(_callback, new Handler(Looper.MainLooper!));
                 MainActivity.AudioBackend.Projection = projection;
             }
-            if (wake == null)
+            if (_wake == null)
             {
-                wake = ((PowerManager)GetSystemService(PowerService)!).NewWakeLock(WakeLockFlags.Partial,"AudioRelaySharp:Stream");
-                wake?.Acquire();
+                _wake = ((PowerManager)GetSystemService(PowerService)!).NewWakeLock(WakeLockFlags.Partial, "AudioRelaySharp:Stream");
+                _wake?.Acquire();
             }
-            lastBusy=System.Environment.TickCount64;
-            idle ??= new Timer(_ =>
+            _lastBusy = System.Environment.TickCount64;
+            _idle ??= new Timer(_ =>
             {
-                if (MainActivity.Engine is { } e && (e.Hosting || e.Links.Length>0)) Interlocked.Exchange(ref lastBusy,System.Environment.TickCount64);
-                else if (System.Environment.TickCount64-Interlocked.Read(ref lastBusy)>15000) StopSelf();
-            },null,5000,5000);
+                if (MainActivity.Engine is { } e && (e.Hosting || e.Links.Length > 0)) Interlocked.Exchange(ref _lastBusy, System.Environment.TickCount64);
+                else if (System.Environment.TickCount64 - Interlocked.Read(ref _lastBusy) > 15000) StopSelf();
+            }, null, 5000, 5000);
             Ready?.TrySetResult(true);
         }
-        catch(Exception e) { Ready?.TrySetException(e); StopSelf(); }
+        catch (Exception e) { Ready?.TrySetException(e); StopSelf(); }
         return StartCommandResult.NotSticky;
     }
 
-    Notification NotificationFor(bool paused)
+    private Notification NotificationFor(bool paused)
     {
-        var open = PendingIntent.GetActivity(this,0,new Intent(this,typeof(MainActivity)),PendingIntentFlags.Immutable);
-        var stop = PendingIntent.GetService(this,1,new Intent(this,typeof(AudioService)).SetAction("stop"),PendingIntentFlags.Immutable);
-        var pause = PendingIntent.GetService(this,2,new Intent(this,typeof(AudioService)).SetAction("pause"),PendingIntentFlags.Immutable);
+        var open = PendingIntent.GetActivity(this, 0, new Intent(this, typeof(MainActivity)), PendingIntentFlags.Immutable);
+        var stop = PendingIntent.GetService(this, 1, new Intent(this, typeof(AudioService)).SetAction("stop"), PendingIntentFlags.Immutable);
+        var pause = PendingIntent.GetService(this, 2, new Intent(this, typeof(AudioService)).SetAction("pause"), PendingIntentFlags.Immutable);
         bool en = MainActivity.Engine?.Profile.Read.English == true;
-        return new Notification.Builder(this,Channel)
+        return new Notification.Builder(this, Channel)
             .SetSmallIcon(paused ? Android.Resource.Drawable.IcMediaPause : Android.Resource.Drawable.IcMediaPlay)!
             .SetContentTitle("AudioRelaySharp")!
             .SetContentText(paused ? (en ? "Audio paused" : "收发声音已暂停") : (en ? "Audio service active" : "音频服务运行中 · 点击返回传输台"))!
             .SetContentIntent(open)!.SetOngoing(true)!.SetOnlyAlertOnce(true)!
             .AddAction(new Notification.Action.Builder((Android.Graphics.Drawables.Icon?)null,
-                paused ? (en ? "Resume" : "继续") : (en ? "Pause" : "暂停"),pause).Build())!
-            .AddAction(new Notification.Action.Builder((Android.Graphics.Drawables.Icon?)null,en ? "Stop all" : "停止全部",stop).Build())!
+                paused ? (en ? "Resume" : "继续") : (en ? "Pause" : "暂停"), pause).Build())!
+            .AddAction(new Notification.Action.Builder((Android.Graphics.Drawables.Icon?)null, en ? "Stop all" : "停止全部", stop).Build())!
             .Build()!;
     }
 
-    void Refresh(bool paused)
+    private void Refresh(bool paused)
     {
         if (!paused) MainActivity.AudioBackend?.ResumeFocus();
         ((NotificationManager)GetSystemService(NotificationService)!).Notify(42, NotificationFor(paused));
     }
 
-    sealed class ProjectionCallback : MediaProjection.Callback
+    private sealed class ProjectionCallback : MediaProjection.Callback
     {
         public override void OnStop()
         {
-            if (MainActivity.AudioBackend != null) MainActivity.AudioBackend.Projection=null;
+            if (MainActivity.AudioBackend != null) MainActivity.AudioBackend.Projection = null;
             if (MainActivity.Engine is not { } engine) return;
-            foreach(var l in engine.Links.Where(l=>l.Route?.Source=="monitor")) l.Disconnect();
-            if (engine.Profile.Read.HostSource=="monitor") engine.Serve(false);
+            foreach (var l in engine.Links.Where(l => l.Route?.Source == "monitor")) l.Disconnect();
+            if (engine.Profile.Read.HostSource == "monitor") engine.Serve(false);
             engine.Report("系统音频授权已结束");
         }
     }
 
     public override void OnDestroy()
     {
-        idle?.Dispose();
+        _idle?.Dispose();
         if (MainActivity.Engine is { } engine)
         {
             engine.PauseChanged -= Refresh;
             engine.Serve(false);
             engine.SetPaused(false);
-            foreach(var l in engine.Links) l.Disconnect();
+            foreach (var l in engine.Links) l.Disconnect();
         }
         if (MainActivity.AudioBackend?.Projection is { } p)
         {
-            if (callback != null) p.UnregisterCallback(callback);
+            if (_callback != null) p.UnregisterCallback(_callback);
             p.Stop();
-            MainActivity.AudioBackend.Projection=null;
+            MainActivity.AudioBackend.Projection = null;
         }
-        if (wake?.IsHeld==true) wake.Release();
+        if (_wake?.IsHeld == true) _wake.Release();
         base.OnDestroy();
     }
 }

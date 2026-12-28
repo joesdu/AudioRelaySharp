@@ -5,10 +5,8 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Core/Relay.Core.csproj"/>
+    <ProjectReference Include="../../src/UI/Relay.UI.csproj"/>
     <Compile Include="../../src/Android/PlaybackClock.cs" Link="PlaybackClock.cs"/>
-    <Compile Include="../../src/UI/StudioTheme.cs" Link="StudioTheme.cs"/>
-    <Compile Include="../../src/Native/VulkanFirstRenderer.cs" Link="VulkanFirstRenderer.cs"/>
-    <Compile Include="../../src/UI/CableRoute.cs" Link="CableRoute.cs"/>
     <Compile Include="../../src/Desktop/Windows/*.cs" Link="Windows/%(Filename)%(Extension)"/>
     <FrameworkReference Include="Microsoft.AspNetCore.App"/>
     <Compile Include="../../src/Desktop/WebAccess.cs" Link="WebAccess.cs"/>
@@ -16,7 +14,6 @@
     <Compile Include="../../src/Desktop/Wasapi.cs" Link="Wasapi.cs"/>
     <Compile Include="../../src/Desktop/DevicePcm.cs" Link="DevicePcm.cs"/>
     <Compile Include="../../src/Desktop/Mac/*.cs" Link="Mac/%(Filename)%(Extension)"/>
-    <PackageReference Include="AwAUI.Rhi.Vulkan" Version="$(AwVersion)"/>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.13.0"/>
     <PackageReference Include="MSTest.TestFramework" Version="4.4.0"/>
     <PackageReference Include="MSTest.TestAdapter" Version="4.4.0"/>

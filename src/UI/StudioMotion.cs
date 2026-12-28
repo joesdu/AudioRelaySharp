@@ -1,177 +1,187 @@
 using System.Diagnostics;
-using AwAUI.Platform;
-using AwAUI.UI;
+using WowUI.Style;
 
 namespace Relay;
 
-// Request the next paint from the platform frame clock. Repainting a visible
-// canvas does not reconcile the page, run layout or post work to an audio thread.
+/// <summary>
+/// Frame-clock-driven canvas repaint scheduler for AudioRelaySharp.
+/// Updates only <see cref="VectorPathTable"/> (<c>DirtyFlags.Paint</c>) with zero DOM rebuilds or relayout.
+/// </summary>
 public sealed class StudioMotion : IDisposable
 {
-    readonly List<Ref<Element>> surfaces = new();
-    UIHost? host;
-    Func<float>? source;
-    readonly Ref<Element> wave = new();
-    readonly float[] peaks = new float[74];
-    const int ColumnMs = 50;
-    float pendingPeak;
-    long sampleAt;
-    long requestedAt;
-    Timer? pace;
-    bool scheduled;
-    bool reduced;
+    private readonly List<(StudioNodeRef Ref, Func<float, float, NodeVectorPathSpec?> Paint)> _surfaces = [];
+    private readonly StudioNodeRef _waveRef = new();
+    private readonly float[] _peaks = new float[74];
+    private const int ColumnMs = 50;
+    private const float SweepMs = 540f;
+
+    private IStudioPlatformServices? _platform;
+    private StudioReconciler? _reconciler;
+    private Func<float>? _source;
+    private StudioNodeRef? _previewRef;
+    private float _pendingPeak;
+    private long _sampleAt;
+    private long _requestedAt;
+    private Timer? _pace;
+    private bool _scheduled;
+    private bool _reduced;
+    private bool _initialized;
+    private long _previewStarted;
+
     internal StudioTheme Theme { get; private set; } = StudioTheme.All[0];
     internal bool Dark { get; private set; } = true;
-    bool initialized;
-    Ref<Element>? preview;
-    long previewStarted;
-    const float SweepMs = 540;
-    public bool Reduced => reduced || host?.Pipeline.StyleEngine.Environment.Media.PrefersReducedMotion == true;
+    public bool Reduced => _reduced || _platform?.PrefersReducedMotion == true;
+    public bool Visible => _platform?.IsVisible ?? true;
 
-    public void Mount(UIHost? window)
+    public void Mount(IStudioPlatformServices platform, StudioReconciler reconciler)
     {
-        host = window;
-        if (window == null) return;
-        // Overlay thumbs float above the content, widen on hover and fade out
-        // when idle. Leave the width at auto to retain the larger drag target.
-        window.Pipeline.ScrollbarStyle = ScrollbarStyle.Overlay;
-        window.FrameCompleted += Frame;
+        if (_platform != null) _platform.FrameCompleted -= OnFrame;
+        _platform = platform;
+        _reconciler = reconciler;
+        platform.EnableOverlayScrollbar();
+        platform.FrameCompleted += OnFrame;
     }
 
     public void Dispose()
     {
-        if (host != null) host.FrameCompleted -= Frame;
-        host = null;
-        pace?.Dispose();
-        pace = null;
-        scheduled = false;
-        surfaces.Clear();
-        source = null;
+        if (_platform != null) _platform.FrameCompleted -= OnFrame;
+        _platform = null;
+        _reconciler = null;
+        _pace?.Dispose();
+        _pace = null;
+        _scheduled = false;
+        _surfaces.Clear();
+        _source = null;
     }
 
     internal void Begin(bool reduceMotion, StudioTheme theme, bool dark)
     {
-        reduced = reduceMotion;
-        if (Reduced) previewStarted = 0;
-        else if (initialized && (theme != Theme || Dark != dark)) previewStarted = Environment.TickCount64;
+        _reduced = reduceMotion;
+        if (Reduced) _previewStarted = 0;
+        else if (_initialized && (theme != Theme || Dark != dark)) _previewStarted = Environment.TickCount64;
         Theme = theme;
         Dark = dark;
-        initialized = true;
-        preview = null;
-        surfaces.Clear();
+        _initialized = true;
+        _previewRef = null;
+        _surfaces.Clear();
     }
 
-    // Only the newly selected tile gets a short travelling pulse. No polling
-    // or continuous canvas rendering is needed on the idle settings screen.
-    internal Node Preview(StudioTheme item)
+    internal StudioNode Preview(StudioTheme item)
     {
-        if (item != Theme || previewStarted == 0 || Environment.TickCount64 - previewStarted >= SweepMs)
-            return new PaintSurface((ctx, r) => StudioArt.Swatch(ctx, r, item, Dark, 1)) { Class = "swatch-art" };
-
-        preview = new Ref<Element>();
-        surfaces.Add(preview);
-        return new DrawingSurface(context =>
+        if (item != Theme || _previewStarted == 0 || Environment.TickCount64 - _previewStarted >= SweepMs)
         {
-            var progress = Math.Clamp((Environment.TickCount64 - previewStarted) / SweepMs, 0, 1);
-            StudioArt.Swatch(context.DrawingContext, context.ContentBox, item, Dark, progress);
-            if (progress >= 1) previewStarted = 0;
-        }) { Class = "swatch-art", Ref = preview };
+            return StudioNode.Surface("swatch-art", (w, h) => StudioArt.Swatch(w, h, item, Dark, 1f));
+        }
+
+        _previewRef = new StudioNodeRef();
+        Func<float, float, NodeVectorPathSpec?> paint = (w, h) =>
+        {
+            float progress = Math.Clamp((Environment.TickCount64 - _previewStarted) / SweepMs, 0f, 1f);
+            if (progress >= 1f) _previewStarted = 0;
+            return StudioArt.Swatch(w, h, item, Dark, progress);
+        };
+        _surfaces.Add((_previewRef, paint));
+        return StudioNode.Surface("swatch-art", paint, _previewRef, dynamic: true);
     }
 
-    public DrawingSurface Canvas(string cls, Action<DrawingSurfacePaintContext> draw)
+    public StudioNode Canvas(string cls, Func<float, float, NodeVectorPathSpec?> draw)
     {
-        var reference = new Ref<Element>();
-        surfaces.Add(reference);
-        return new DrawingSurface(draw) { Class = cls, Ref = reference };
+        var nodeRef = new StudioNodeRef();
+        _surfaces.Add((nodeRef, draw));
+        return StudioNode.Surface(cls, draw, nodeRef, dynamic: true);
     }
 
-    public DrawingSurface Wave(Func<float>? peak)
+    public StudioNode Wave(Func<float>? peak)
     {
-        if ((source == null) != (peak == null)) Reset();
-        source = peak;
-        surfaces.Add(wave);
-        return new DrawingSurface(DrawWave) { Class = "wave", Ref = wave };
+        if ((_source == null) != (peak == null)) Reset();
+        _source = peak;
+        _surfaces.Add((_waveRef, DrawWave));
+        return StudioNode.Surface("wave", DrawWave, _waveRef, dynamic: true);
     }
 
-    void Reset()
+    private void Reset()
     {
-        Array.Clear(peaks);
-        pendingPeak = 0;
-        sampleAt = 0;
+        Array.Clear(_peaks);
+        _pendingPeak = 0f;
+        _sampleAt = 0;
     }
 
-    void Record()
+    private void Record()
     {
-        if (source == null) return;
+        if (_source == null) return;
         long now = Environment.TickCount64;
-        if (sampleAt == 0 || now - sampleAt > 500)
+        if (_sampleAt == 0 || now - _sampleAt > 500)
         {
             Reset();
-            sampleAt = now;
+            _sampleAt = now;
         }
-        pendingPeak = Math.Max(pendingPeak, source());
-        int steps = (int)((now - sampleAt) / ColumnMs);
+        _pendingPeak = Math.Max(_pendingPeak, _source());
+        int steps = (int)((now - _sampleAt) / ColumnMs);
         if (steps < 1) return;
-        sampleAt += steps * ColumnMs;
-        Array.Copy(peaks, steps, peaks, 0, peaks.Length - steps);
-        peaks.AsSpan(^steps..).Fill(pendingPeak);
-        pendingPeak = 0;
+        _sampleAt += steps * ColumnMs;
+        if (steps >= _peaks.Length)
+        {
+            _peaks.AsSpan().Fill(_pendingPeak);
+        }
+        else
+        {
+            Array.Copy(_peaks, steps, _peaks, 0, _peaks.Length - steps);
+            _peaks.AsSpan(^steps..).Fill(_pendingPeak);
+        }
+        _pendingPeak = 0f;
     }
 
-    void DrawWave(DrawingSurfacePaintContext context)
+    private NodeVectorPathSpec? DrawWave(float w, float h)
     {
         long now = Environment.TickCount64;
         float phase = Reduced ? 0f : (now % 120000) * (MathF.Tau / 120000f);
-        float fraction = Reduced ? 1f : Math.Clamp((now - sampleAt) / (float)ColumnMs, 0f, 1f);
-        StudioArt.DrawWave(context, source == null ? null : peaks, fraction, phase, Theme);
+        float fraction = Reduced ? 1f : Math.Clamp((now - _sampleAt) / (float)ColumnMs, 0f, 1f);
+        return StudioArt.DrawWave(w, h, _source == null ? null : _peaks, fraction, phase, Theme);
     }
 
-    public bool Visible => host != null && (OperatingSystem.IsAndroid() ? host.Window.IsActive :
-        host.Window.IsVisible && host.Window.WindowState != WindowState.Minimized);
-
-    void Frame(UIHost sender)
+    private void OnFrame()
     {
-        if (scheduled || surfaces.Count == 0 || Reduced || !Visible) return;
-        // Normal display clocks (including 120/144 Hz) pace the next paint.
-        // Software surfaces on some compositors complete as soon as we draw.
-        // In that case queue one wake-up instead of spinning the UI thread.
-        var elapsed = Stopwatch.GetElapsedTime(requestedAt).TotalMilliseconds;
-        if (elapsed < 6.5 && sender.Dispatcher is { } dispatcher)
+        if (_scheduled || _surfaces.Count == 0 || Reduced || !Visible || _platform is not { } platform) return;
+        double elapsed = Stopwatch.GetElapsedTime(_requestedAt).TotalMilliseconds;
+        if (elapsed < 6.5)
         {
-            scheduled = true;
-            pace ??= new Timer(_ => dispatcher.Post(Resume));
-            pace.Change((int)Math.Round(1000d / 60 - elapsed), Timeout.Infinite);
+            _scheduled = true;
+            _pace ??= new Timer(_ => platform.Post(Resume));
+            _pace.Change(Math.Max(1, (int)Math.Round(1000d / 60 - elapsed)), Timeout.Infinite);
             return;
         }
         Repaint();
     }
 
-    void Resume()
+    private void Resume()
     {
-        scheduled = false;
+        _scheduled = false;
         if (!Reduced && Visible) Repaint();
     }
 
-    // Reduced motion keeps metering useful at the much lower UI polling rate.
     public void SlowTick()
     {
         if (Reduced && Visible) Repaint();
     }
 
-    void Repaint()
+    private void Repaint()
     {
-        requestedAt = Stopwatch.GetTimestamp();
-        foreach (var surface in surfaces)
+        if (_reconciler is not { } reconciler || _platform is not { } platform) return;
+        _requestedAt = Stopwatch.GetTimestamp();
+        bool any = false;
+        for (int i = 0; i < _surfaces.Count; i++)
         {
-            if (surface == preview && previewStarted == 0) continue;
-            if (surface.Current is not DrawingSurfaceElement { IsAttached: true, IsVisible: true } element ||
-                !element.GetBoundingClientRect().Intersects(element.GetClippingRect())) continue;
-            if (surface == wave)
+            var (nodeRef, paint) = _surfaces[i];
+            if (nodeRef == _previewRef && _previewStarted == 0) continue;
+            if (nodeRef.Current.IsNone || nodeRef.Arena == null || !nodeRef.Arena.IsAlive(nodeRef.Current)) continue;
+            if (nodeRef == _waveRef)
             {
-                if (Reduced && source == null) continue;
+                if (Reduced && _source == null) continue;
                 Record();
             }
-            element.InvalidatePaint();
+            reconciler.RepaintCanvas(nodeRef.Current, paint);
+            any = true;
         }
+        if (any) platform.RequestFrame();
     }
 }

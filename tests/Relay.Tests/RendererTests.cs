@@ -1,8 +1,9 @@
-using AwAUI;
-using AwAUI.Graphics;
-using AwAUI.Render;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Relay;
+using WowUI.Core;
+using WowUI.Layout;
+using WowUI.Reactive;
+using WowUI.Style;
 
 namespace RelayTests;
 
@@ -10,256 +11,177 @@ namespace RelayTests;
 public sealed class RendererTests
 {
     [TestMethod]
-    public void VulkanIsTheDefaultAndNoDriverIsProbedUntilThereIsAWindow()
+    public void StudioStyleSheetRegistersAllThemesAndKeyframes()
     {
-        foreach (var value in new string?[] { null, "", " ", "auto", " VulKan " })
+        var sheet = StudioStyle.Sheet;
+        Assert.IsTrue(sheet.Rules.Count > 100, $"Expected rich stylesheet, got {sheet.Rules.Count} rules.");
+        Assert.IsNotNull(sheet.Keyframes);
+        var names = sheet.Keyframes!.Select(k => k.Name).ToHashSet(StringComparer.Ordinal);
+        foreach (var expected in new[] { "appear", "rise", "panel", "enter", "select", "scan" })
         {
-            using var renderer = VulkanFirstRenderer.Choose(value, Unexpected);
-            Assert.IsInstanceOfType<VulkanFirstRenderer>(renderer);
-            Assert.IsNull(((VulkanFirstRenderer)renderer).FallbackReason);
+            Assert.IsTrue(names.Contains(expected), $"Missing @keyframes '{expected}'.");
         }
     }
 
     [TestMethod]
-    public void ManualRendererOverridesDoNotProbeVulkan()
+    public void StudioArtProducesValidGpuVectorLayersForAllSurfaces()
     {
-        using var forced = VulkanFirstRenderer.Create(Unexpected, forceSoftware: true);
-        using var software = VulkanFirstRenderer.Choose(" Software ", Unexpected);
-        Assert.IsInstanceOfType<SoftwareRenderBackend>(forced);
-        Assert.IsInstanceOfType<SoftwareRenderBackend>(software);
-        foreach (var value in new[] { "gles", "D3D11", "opengl" })
+        var theme = StudioTheme.Find("mint");
+        Assert.IsNotNull(StudioArt.Swatch(120, 47, theme, dark: true, progress: 1f));
+        Assert.IsNotNull(StudioArt.Swatch(120, 47, theme, dark: false, progress: 0.4f));
+        Assert.IsNotNull(StudioArt.Radar(82, 72, 0.5f, theme, dark: true));
+        Assert.IsNotNull(StudioArt.DrawWave(400, 142, null, 0f, 0.25f, theme));
+        var peaks = new float[74];
+        peaks[10] = 0.5f;
+        peaks[40] = 0.9f;
+        Assert.IsNotNull(StudioArt.DrawWave(400, 142, peaks, 0.35f, 0.25f, theme));
+
+        foreach (float level in new[] { 0f, 0.5f, 0.85f, 1f })
         {
-            var platform = new SoftwareRenderBackend();
-            using var renderer = VulkanFirstRenderer.Choose(value, () => platform);
-            Assert.AreSame(platform, renderer);
+            var meter = StudioArt.DrawMeter(300, 5, level, theme, dark: true);
+            Assert.IsNotNull(meter);
+            Assert.IsGreaterThan(0, meter!.Layers.Length);
+        }
+
+        var queue = new float[96];
+        var rtt = new float[96];
+        queue[^1] = 10f;
+        rtt[^1] = 5f;
+        var chart = StudioArt.DrawChart(320, 94, queue, rtt, 20f, 0.5f, theme, dark: true);
+        Assert.IsNotNull(chart);
+        Assert.AreEqual(3, chart!.Layers.Length);
+
+        var matrix = new[]
+        {
+            new System.Collections.BitArray([true, false, true]),
+            new System.Collections.BitArray([false, true, false]),
+            new System.Collections.BitArray([true, true, true])
+        };
+        var qr = StudioArt.DrawQr(194, 194, matrix);
+        Assert.IsNotNull(qr);
+        Assert.AreEqual(2, qr!.Layers.Length);
+    }
+
+    [TestMethod]
+    public void StudioReconcilerPreservesNodeIdentityAndUpdatesMetricsInPlace()
+    {
+        var arena = new NodeArena();
+        var root = arena.CreateNode(ElementTag.Root, "Root");
+        var reconciler = new StudioReconciler(arena, root);
+        int counter = 1;
+
+        StudioNode Build(string cls) => StudioNode.Div(cls,
+            new StudioNode
+            {
+                Tag = ElementTag.Text,
+                Key = "metric",
+                MetricReader = () => $"{counter} ms"
+            });
+
+        reconciler.Commit(Build("app hue-mint"));
+        var firstRoot = reconciler.RootNode;
+        var metricNode = arena.GetTopology(firstRoot).FirstChild;
+        Assert.AreEqual("1 ms", arena.GetText(metricNode));
+
+        counter = 42;
+        reconciler.RefreshMetrics();
+        Assert.AreEqual("42 ms", arena.GetText(metricNode));
+
+        reconciler.Commit(Build("app hue-iris light"));
+        Assert.AreEqual(firstRoot, reconciler.RootNode, "Theme switch must preserve NodeId so CSS transitions continue.");
+        Assert.AreEqual(metricNode, arena.GetTopology(firstRoot).FirstChild);
+
+        reconciler.Dispose();
+        Assert.IsFalse(arena.IsAlive(firstRoot));
+    }
+
+    [TestMethod]
+    public void StudioMountsSwitchesTabsThemesAndSheetsHeadlessly()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            var profile = new Profile(dir.FullName);
+            using var engine = new RelayEngine(profile, new FakeAudioBackend());
+            var platform = new TestStudioPlatform();
+            var host = new StudioHost(engine) { PlatformServices = platform };
+            var scheduler = new ReactiveScheduler();
+            using var scope = scheduler.EnterScope();
+            var arena = new NodeArena();
+            var root = arena.CreateNode(ElementTag.Root, "Root");
+            using var studio = new Studio(host);
+            studio.Mount(arena, root);
+
+            Assert.IsGreaterThan(20, arena.ActiveCount);
+            studio.SelectTab(1);
+            studio.SelectTab(2);
+            studio.SetThemeKey("iris");
+            studio.SetDarkMode(false);
+            studio.OpenSheet("quality");
+            studio.OpenSheet("modes");
+            studio.OpenSheet("buffer");
+            studio.OpenSheet("usb");
+            studio.OpenSheet("");
+            platform.Drain();
+
+            var layout = new FlexLayoutEngine();
+            StyleResolver.ResolveDirtyTree(arena, root);
+            layout.ComputeLayout(arena, root, 1100f, 744f);
+            Assert.IsGreaterThan(0f, arena.GetBoxModel(studio.RootNode).BorderBox.Width);
+        }
+        finally
+        {
+            dir.Delete(true);
         }
     }
 
-    [TestMethod]
-    public void NoPresentationSurfaceFallsBackOnceAndReportsTheActiveBackend()
+    private sealed class TestStudioPlatform : IStudioPlatformServices
     {
-        int attempts = 0;
-        var primary = new TestDevice("primary", new NotSupportedException("No presentation surface"));
-        using var renderer = new VulkanFirstRenderer(primary, () =>
+        private readonly System.Collections.Concurrent.ConcurrentQueue<Action> _queue = new();
+        private static readonly WowUI.Platform.Abstractions.InMemoryClipboard s_clipboard = new();
+
+        public void Drain()
         {
-            attempts++;
-            return new SoftwareRenderBackend();
-        });
-        var surface = new Framebuffer();
-        using var first = renderer.CreateRenderTarget(surface);
-        using var second = renderer.CreateRenderTarget(surface);
-        Assert.AreEqual("No presentation surface", renderer.FallbackReason);
-        Assert.IsTrue(primary.Disposed);
-        Assert.AreEqual(1, attempts);
-        Assert.AreEqual("Software", renderer.Name);
-        Assert.IsFalse(renderer.Capabilities.HasFlag(BackendCapabilities.Gpu));
-        Assert.AreEqual(surface.Size, second.PixelSize);
-    }
-
-    [TestMethod]
-    public void MissingLoaderUsesPlatformButAnApplicationErrorIsNotHidden()
-    {
-        var platform = new TestDevice("platform");
-        var surface = new Framebuffer();
-        using var missing = new VulkanFirstRenderer(new TestDevice("primary", new DllNotFoundException()), () => platform);
-        using var target = missing.CreateRenderTarget(surface);
-        Assert.AreEqual("platform", missing.Name);
-        Assert.IsTrue(missing.Capabilities.HasFlag(BackendCapabilities.Gpu));
-        using var broken = new VulkanFirstRenderer(new TestDevice("primary", new InvalidOperationException()), Unexpected);
-        Assert.ThrowsExactly<InvalidOperationException>(() => broken.CreateRenderTarget(surface));
-    }
-
-    [TestMethod]
-    public void Win32LeavesPresentationToTheSelectedBackend()
-    {
-        var gpu = new TestDevice("primary");
-        using var renderer = new VulkanFirstRenderer(gpu, Unexpected);
-        var surface = new WindowsSurface();
-        using var target = renderer.CreateRenderTarget(surface);
-        Assert.AreSame(gpu.Target, target, "AwAUI owns the Win32 presentation lifecycle");
-        var damage = new PixelRect(2, 3, 4, 5);
-        var frame = new RenderOptions(default, damage);
-        target.Render(DisplayList.Empty, frame);
-        Assert.IsTrue(target.LastFramePresented);
-        Assert.AreEqual(damage, gpu.Damage);
-        gpu.Presented = false;
-        target.Resize(surface.Size, 2);
-        target.Render(DisplayList.Empty, frame);
-        Assert.IsFalse(target.LastFramePresented);
-        Assert.IsFalse(surface.Gpu);
-        Assert.AreEqual(0, surface.Presents, "The selector must not duplicate backend notifications");
-    }
-
-    [TestMethod]
-    public void Win32FallbackControlsItsOwnPaintState()
-    {
-        using var renderer = new VulkanFirstRenderer(
-            new TestDevice("primary", new NotSupportedException()), () => new TestDevice("platform"));
-        var surface = new WindowsSurface();
-        using var target = renderer.CreateRenderTarget(surface);
-        target.Render(DisplayList.Empty, new RenderOptions(default));
-        Assert.IsFalse(surface.Gpu);
-        Assert.AreEqual(0, surface.Presents);
-    }
-
-    [TestMethod]
-    public void AndroidResizesInPlaceAndRebindsOnlyWhenTheWindowChanges()
-    {
-        var gpu = new TestDevice("primary");
-        using var renderer = new VulkanFirstRenderer(gpu, Unexpected);
-        var surface = new AndroidSurface();
-        using var target = renderer.CreateRenderTarget(surface);
-        var damage = new PixelRect(4, 8, 10, 12);
-        var redraw = new RenderOptions(default, damage);
-
-        using var preview = renderer.CreateOffscreenTarget(surface.Size, 1);
-        target.Render(DisplayList.Empty, redraw);
-        Assert.AreEqual(0, gpu.Created);
-        Assert.IsFalse(target.LastFramePresented);
-
-        surface.ANativeWindow = 1;
-        target.Render(DisplayList.Empty, redraw);
-        Assert.AreEqual(1, gpu.Created);
-        Assert.IsTrue(target.LastFramePresented);
-        Assert.IsNull(gpu.Damage, "First paint must refresh the entire surface");
-        target.Resize(surface.Size, 2);
-        target.Render(DisplayList.Empty, redraw);
-        Assert.AreEqual(1, gpu.Created);
-        Assert.AreEqual(damage, gpu.Damage);
-
-        target.Resize(new PixelSize(40, 80), 2);
-        target.Render(DisplayList.Empty, redraw);
-        Assert.AreEqual(1, gpu.Created);
-        Assert.AreEqual(0, gpu.Released);
-        Assert.IsNull(gpu.Damage);
-        Assert.AreEqual(new PixelSize(40, 80), target.PixelSize);
-        target.Render(DisplayList.Empty, redraw);
-        Assert.AreEqual(damage, gpu.Damage);
-
-        surface.ANativeWindow = 0;
-        target.Render(DisplayList.Empty, redraw);
-        Assert.AreEqual(1, gpu.Released);
-        Assert.IsFalse(target.LastFramePresented);
-        surface.ANativeWindow = 2;
-        target.Render(DisplayList.Empty, redraw);
-        surface.ANativeWindow = 3;
-        target.Render(DisplayList.Empty, redraw);
-        Assert.AreEqual(3, gpu.Created);
-        Assert.AreEqual(2, gpu.Released);
-        Assert.IsFalse(gpu.Disposed);
-    }
-
-    [TestMethod]
-    public void RejectedSurfaceSwitchesOnNextPaintAndPreservesCacheBudgetAndEvents()
-    {
-        var gpu = new TestDevice("primary");
-        var legacy = new TestDevice("platform");
-        using var renderer = new VulkanFirstRenderer(gpu, () => legacy);
-        var cache = new RenderCacheOptions { MaxGpuResourceBytes = 1024 };
-        renderer.ConfigureCacheOptions(cache);
-        cache.MaxGpuResourceBytes = 2048;
-        var events = new List<string>();
-        renderer.Degraded += events.Add;
-        using var target = renderer.CreateRenderTarget(new AndroidSurface { ANativeWindow = 1 });
-        var redraw = new RenderOptions(default, new PixelRect(1, 2, 3, 4));
-        target.Render(DisplayList.Empty, redraw);
-        gpu.Report();
-        renderer.RejectBlankSurface();
-        Assert.IsFalse(gpu.Disposed);
-        target.Render(DisplayList.Empty, redraw);
-        Assert.IsTrue(gpu.Disposed);
-        Assert.AreEqual("platform", renderer.Name);
-        Assert.AreEqual(1024L, legacy.Budget);
-        Assert.IsNull(legacy.Damage);
-        Assert.IsNotNull(renderer.FallbackReason);
-        gpu.Report();
-        legacy.Report();
-        CollectionAssert.AreEqual(new[] { "primary", "platform" }, events);
-        renderer.RejectBlankSurface();
-        target.Render(DisplayList.Empty, redraw);
-        Assert.AreEqual(1, legacy.Created);
-        Assert.AreEqual(redraw.Damage, legacy.Damage);
-    }
-
-    [TestMethod]
-    public void OnlyUniformBlackWhiteOrTransparentSamplesAreBlank()
-    {
-        const int black = unchecked((int)0xff000000);
-        foreach (int pixel in new[] { 0, -1, black })
-        {
-            Assert.IsTrue(VulkanFirstRenderer.IsBlankFrame([pixel, pixel]));
-            Assert.IsFalse(VulkanFirstRenderer.IsBlankFrame([pixel, pixel ^ 1]));
-        }
-        Assert.IsFalse(VulkanFirstRenderer.IsBlankFrame([]));
-        Assert.IsFalse(VulkanFirstRenderer.IsBlankFrame([black + 1, black + 1]));
-        Assert.IsFalse(VulkanFirstRenderer.IsBlankFrame([-1, black]));
-    }
-
-    static RenderBackend Unexpected() => throw new AssertFailedException("Unexpected platform renderer");
-
-    sealed class WindowsSurface : NativeSurface, IWin32WindowSurface
-    {
-        public override PixelSize Size => new(80, 40);
-        public override double Scale => 1;
-        public nint Hwnd => 1;
-        public bool Gpu;
-        public int Presents;
-        public void SetGpuPresented(bool active) => Gpu = active;
-        public void NotifyGpuFramePresented() => Presents++;
-    }
-
-    sealed class AndroidSurface : NativeSurface, IAndroidWindowSurface
-    {
-        public override PixelSize Size => new(80, 40);
-        public override double Scale => 1;
-        public nint ANativeWindow { get; set; }
-    }
-
-    // Never pass the simulated window handles to a graphics driver.
-    sealed class TestDevice(string name, Exception? failure = null) : RenderBackend
-    {
-        public override string Name => name;
-        public override BackendCapabilities Capabilities => BackendCapabilities.Gpu;
-        public int Created, Released;
-        public RenderTarget? Target;
-        public bool Disposed;
-        public bool Presented = true;
-        public PixelRect? Damage;
-        public long? Budget;
-        public void Report() => ReportDegradation(Name);
-        public override void ConfigureCacheOptions(RenderCacheOptions options) => Budget = options.MaxGpuResourceBytes;
-        public override RenderTarget CreateOffscreenTarget(PixelSize size, double scale) =>
-            throw new AssertFailedException("Offscreen preview tried to choose a GPU before the window existed");
-        public override RenderTarget CreateRenderTarget(NativeSurface surface)
-        {
-            Assert.IsFalse(Disposed);
-            if (failure != null) throw failure;
-            Assert.AreEqual(Created, Released, "Previous swapchain is still live");
-            Created++;
-            return Target = new TestTarget(this);
-        }
-        public override void Dispose()
-        {
-            Assert.AreEqual(Created, Released, "Targets must be released before their device");
-            Disposed = true;
+            while (_queue.TryDequeue(out var action)) action();
         }
 
-        sealed class TestTarget(TestDevice device) : RenderTarget
-        {
-            public override bool LastFramePresented => device.Presented;
-            public override PixelSize PixelSize => new(80, 40);
-            public override double Scale => 1;
-            public override void Resize(PixelSize size, double scale) { }
-            public override void Render(DisplayList content, in RenderOptions options) => device.Damage = options.Damage;
-            public override void ReadPixels(PixelRect rect, Span<byte> destination, PixelFormat format) => destination.Clear();
-            public override void Dispose() => device.Released++;
-        }
+        public WowUI.Platform.Abstractions.IClipboard Clipboard => s_clipboard;
+        public Task<bool> LaunchUriAsync(Uri uri) => Task.FromResult(false);
+        public void Post(Action action) => _queue.Enqueue(action);
+        public void RequestFrame() { }
+        public bool IsVisible => true;
+        public bool PrefersReducedMotion => false;
+        public float ViewportWidth => 1100f;
+        public float ViewportHeight => 744f;
+        public float ScaleFactor => 1f;
+        public string PlatformName => "Test";
+        public string RendererName => "Headless";
+        public bool HasBackButton => false;
+        public event Action? BackRequested { add { } remove { } }
+        public event Action? FrameCompleted { add { } remove { } }
+        public WowUI.Platform.Abstractions.IWindowChromeController? Chrome => null;
+        public void HideWindow() { }
+        public void ShowWindow() { }
+        public bool MinimizeToBackground { get; set; }
+        public void ApplyDarkMode(bool dark) { }
+        public void EnableOverlayScrollbar() { }
+        public NodeArena? Arena => null;
+        public LayoutStyleTable? LayoutTable => null;
+        public VectorPathTable? VectorPaths => null;
+        public AnimationController? Animations => null;
+        public TextInputStateTable? TextInputs => null;
+        public ITextMeasurer? TextMeasurer => null;
+        public WowUI.Rendering.Abstractions.RenderFramePipeline? Pipeline => null;
+        public IDisposable SubscribeWindowState(Action handler) => new StudioCallbackDisposable(() => { });
+        public IDisposable SubscribeFocusExit(Action handler) => new StudioCallbackDisposable(() => { });
+        public void SetWindowMaximizedHitRect(Func<LayoutRect?>? provider) { }
     }
 
-    sealed class Framebuffer : NativeSurface, IFramebufferSurface
+    private sealed class FakeAudioBackend : IAudioBackend
     {
-        public override PixelSize Size => new(80, 40);
-        public override double Scale => 1;
-        public ILockedFramebuffer Lock() => throw new AssertFailedException("No frame should be rendered during selection");
+        public string Name => "Fake";
+        public IReadOnlyList<Device> Devices() => [new("in:default", "Default mic", true), new("out:default", "Default speaker", false)];
+        public IDisposable Open(bool capture, string id, string peer, AudioRing ring, Action<string> error)
+            => throw new NotSupportedException();
     }
 }

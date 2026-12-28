@@ -1,131 +1,178 @@
-using AwAUI.Platform;
-using AwAUI.Svg;
-using AwAUI.UI;
-using A = AwA.Arc.ArcIcons;
+using WowUI.Core;
+using WowUI.Platform.Abstractions;
+using WowUI.Style;
 
 namespace Relay;
 
 public sealed partial class Studio
 {
-    static bool LinuxDesktop => OperatingSystem.IsLinux() && !OperatingSystem.IsAndroid();
-    static bool CaptionButtons => OperatingSystem.IsWindows() || LinuxDesktop;
-    internal static bool CustomTitleBar => CaptionButtons || OperatingSystem.IsMacOS();
-    Window? titleWindow;
+    private static bool LinuxDesktop => OperatingSystem.IsLinux() && !OperatingSystem.IsAndroid();
+    private static bool CaptionButtons => OperatingSystem.IsWindows() || LinuxDesktop;
+    public static bool CustomTitleBar => CaptionButtons || OperatingSystem.IsMacOS();
 
-    void AttachTitleBar(Window window)
+    private IWindowChromeController? _chrome;
+    private readonly StudioNodeRef _maximizeBtnRef = new();
+    private long _lastCaptionClickTick;
+    private float _lastCaptionX, _lastCaptionY;
+    private bool _captionDragging;
+
+    private void AttachTitleBar()
     {
-        titleWindow = window;
-        window.StateChanged += WindowChanged;
-        window.TitleBarInsetsChanged += WindowChanged;
+        _chrome = Platform.Chrome;
+        if (_chrome != null)
+        {
+            _chrome.WindowStateChanged += OnChromeStateChanged;
+        }
+        Platform.SetWindowMaximizedHitRect(() =>
+        {
+            if (popup.Length != 0 || Engine.Requests.Length != 0) return null;
+            var rect = _maximizeBtnRef.BorderBox;
+            return rect.Width > 0f && rect.Height > 0f ? rect : null;
+        });
     }
 
-    void DetachTitleBar()
+    private void DetachTitleBar()
     {
-        if (titleWindow == null) return;
-        titleWindow.StateChanged -= WindowChanged;
-        titleWindow.TitleBarInsetsChanged -= WindowChanged;
-        titleWindow = null;
+        if (_chrome != null)
+        {
+            _chrome.WindowStateChanged -= OnChromeStateChanged;
+            _chrome = null;
+        }
+        Platform.SetWindowMaximizedHitRect(null);
     }
 
-    void WindowChanged(Window _) => Invalidate();
+    private void OnChromeStateChanged(WindowVisualState _) => Invalidate();
+    private void WindowChanged() => Invalidate();
 
-    Div TitleBar(StudioTheme theme, Div nav, bool connected, bool modal)
+    private StudioNode TitleBar(StudioTheme theme, StudioNode nav, bool connected, bool modal)
     {
         var mark = D("brandbadge", StudioArt.Mark(theme));
         var brand = D("brand", mark, T("AudioRelaySharp", "wordmark"));
         var actions = D("row top-actions",
             mobile ? null : Badge(ips.Length != 0 ? "局域网在线" : "本机模式", ips.Length > 0),
-            connected ? B("", Engine.Paused ? A.Play : A.Pause, () => Engine.SetPaused(!Engine.Paused), "square solid") : null,
-            B("", C.Dark ? A.Sun : A.Moon, () => SetDark(!C.Dark), "square ghost"));
+            connected ? B("", Engine.Paused ? StudioIcons.Play : StudioIcons.Pause, () => Engine.SetPaused(!Engine.Paused), "square solid") : null,
+            B("", C.Dark ? StudioIcons.Sun : StudioIcons.Moon, () => SetDark(!C.Dark), "square ghost"));
+
         if (modal)
         {
             LockActions(nav);
             LockActions(actions);
         }
 
-        var top = D("top" + (CaptionButtons ? " with-controls" : "") + (modal ? " locked" : ""), brand, mobile ? null : nav,
+        var top = D("top" + (CaptionButtons ? " with-controls" : "") + (modal ? " locked" : ""),
+            brand,
+            mobile ? null : nav,
             CaptionButtons ? D("row window-tools", actions, WindowButtons()) : actions);
+
         if (!CustomTitleBar) return top;
 
-        // AwAUI excludes interactive descendants from caption dragging and forwards
-        // native button hit tests to the window manager (including Windows Snap).
-        if (host.BindCaption is { } bind) bind(top);
-        else top.Attributes["data-window-region"] = "caption";
-        if (OperatingSystem.IsWindows()) mark.Attributes["data-window-region"] = "sysmenu";
-        if (OperatingSystem.IsMacOS() && titleWindow?.WindowState != WindowState.FullScreen)
+        if (host.BindCaption is { } bind)
         {
-            // AppKit owns the traffic lights. Their inset changes with window state.
-            double leading = titleWindow?.TitleBarInsets.Left ?? 0;
-            top.Style = $"padding-left: {(leading > 0 ? (int)Math.Ceiling(leading) : 78)}px;";
+            bind(top);
+        }
+        else
+        {
+            top.WindowRegion = "caption";
+            top.OnPointerDown = OnCaptionPointerDown;
+            top.OnPointerMove = OnCaptionPointerMove;
+            top.OnPointerUp = OnCaptionPointerUp;
+            top.OnPointerCancel = OnCaptionPointerUp;
+        }
+
+        if (OperatingSystem.IsWindows()) mark.WindowRegion = "sysmenu";
+        if (OperatingSystem.IsMacOS() && _chrome?.WindowState != WindowVisualState.FullScreen)
+        {
+            float leading = _chrome?.NativeTitleBarHeight ?? 0f;
+            top.PaddingLeftPx = leading > 0f ? MathF.Ceiling(leading) : 78f;
         }
         return top;
     }
 
-    // The sheet starts below the custom title bar. AwAUI's inert attribute
-    // blocks focus but can still deliver pointer clicks to exposed buttons.
-    static void LockActions(Div group)
+    private void OnCaptionPointerDown(RoutedEvent e)
     {
-        group.Attributes["inert"] = "";
+        if (e.PointerButton != 0 || e.IsDefaultPrevented || _chrome == null) return;
+        // Ignore clicks originating from interactive buttons/controls inside the title bar.
+        if (e.Target != e.CurrentTarget && _arena != null && !e.Target.IsNone && _arena.IsAlive(e.Target))
+        {
+            for (var cur = e.Target; !cur.IsNone && cur != e.CurrentTarget && _arena.IsAlive(cur); cur = _arena.GetTopology(cur).Parent)
+            {
+                if (_arena.GetTag(cur) == ElementTag.Button || _arena.IsFocusable(cur))
+                {
+                    _lastCaptionClickTick = 0;
+                    return;
+                }
+            }
+        }
+
+        long now = Environment.TickCount64;
+        if (_lastCaptionClickTick != 0 && now - _lastCaptionClickTick <= 400
+            && MathF.Abs(e.PointerX - _lastCaptionX) <= 4f && MathF.Abs(e.PointerY - _lastCaptionY) <= 4f)
+        {
+            _lastCaptionClickTick = 0;
+            _captionDragging = false;
+            _chrome.ToggleMaximize();
+            return;
+        }
+
+        _lastCaptionClickTick = now;
+        _lastCaptionX = e.PointerX;
+        _lastCaptionY = e.PointerY;
+        _captionDragging = true;
+    }
+
+    private void OnCaptionPointerMove(RoutedEvent e)
+    {
+        if (!_captionDragging || _chrome == null) return;
+        if (MathF.Abs(e.PointerX - _lastCaptionX) < 3f && MathF.Abs(e.PointerY - _lastCaptionY) < 3f) return;
+        _captionDragging = false;
+        _lastCaptionClickTick = 0;
+        _chrome.BeginMoveDrag();
+    }
+
+    private void OnCaptionPointerUp(RoutedEvent _) => _captionDragging = false;
+
+    private static void LockActions(StudioNode group)
+    {
+        group.Inert = true;
         foreach (var child in group.Children)
         {
-            if (child is not Button button) continue;
-            button.Disabled = true;
-            button.OnClick = null;
+            if (child.Tag != ElementTag.Button) continue;
+            child.Disabled = true;
+            child.OnClick = null;
         }
     }
 
-    // Without a server frame both Linux backends need explicit resize regions.
-    // Keep them above sheets. AwAUI passes the original press to the window
-    // manager, including the Wayland input serial, which owns the drag.
-    static void AddResizeHandles(Div app)
+    private StudioNode WindowButtons()
     {
-        Add("resize-n",  "resize horizontal north");
-        Add("resize-s",  "resize horizontal south");
-        Add("resize-w",  "resize vertical west");
-        Add("resize-e",  "resize vertical east");
-        Add("resize-nw", "resize corner north west");
-        Add("resize-ne", "resize corner north east");
-        Add("resize-sw", "resize corner south west");
-        Add("resize-se", "resize corner south east");
-
-        void Add(string region, string classes)
-        {
-            var handle = new Div { Class = classes };
-            handle.Attributes["data-window-region"] = region;
-            app.Children.Add(handle);
-        }
-    }
-
-    Div WindowButtons()
-    {
-        bool maximized = titleWindow?.IsMaximized == true;
+        bool maximized = _chrome?.IsMaximized == true;
         bool toTray = host.TrayAvailable && C.Tray;
-        return D("caption-buttons", D("caption-divider"),
-            CaptionButton("minimize", host.MinimizeToBackground ? "最小化到后台，再次启动应用可恢复窗口" : "最小化", A.Minus, () =>
-            {
-                if (host.MinimizeToBackground) titleWindow?.Hide();
-                else titleWindow?.Minimize();
-            }),
-            CaptionButton("maximize", maximized ? "还原窗口" : "最大化", maximized ? A.Copy : A.Square,
-                () => titleWindow?.ToggleMaximize()),
-            CaptionButton("close", toTray ? "隐藏到托盘" : "关闭主窗口", A.X, () =>
-            {
-                if (toTray) titleWindow?.Hide();
-                else titleWindow?.Close();
-            }));
+        var minBtn = CaptionButton("minimize", host.MinimizeToBackground ? "最小化到后台，再次启动应用可恢复窗口" : "最小化", StudioIcons.Minus, () =>
+        {
+            if (host.MinimizeToBackground) Platform.HideWindow();
+            else _chrome?.Minimize();
+        });
+        var maxBtn = CaptionButton("maximize", maximized ? "还原窗口" : "最大化", maximized ? StudioIcons.Copy : StudioIcons.Square, () =>
+        {
+            _chrome?.ToggleMaximize();
+        });
+        maxBtn.Ref = _maximizeBtnRef;
+        var closeBtn = CaptionButton("close", toTray ? "隐藏到托盘" : "关闭主窗口", StudioIcons.X, () =>
+        {
+            if (toTray) Platform.HideWindow();
+            else _chrome?.RequestClose();
+        });
+        return D("caption-buttons", D("caption-divider"), minBtn, maxBtn, closeBtn);
     }
 
-    Button CaptionButton(string region, string label, SvgDocument icon, Action click)
+    private StudioNode CaptionButton(string region, string label, NodeVectorPathSpec icon, Action click)
     {
-        var button = new Button
-        {
-            Class = "caption-button " + region,
-            AriaLabel = L(label),
-            Children = [D("caption-face", I(icon))],
-            OnClick = _ => click()
-        };
-        button.Attributes["title"] = L(label);
-        button.Attributes["data-window-region"] = region;
-        return button;
+        var btn = StudioNode.Button(
+            "caption-button " + region,
+            click,
+            D("caption-face", I(icon)));
+        btn.AriaLabel = L(label);
+        btn.Title = L(label);
+        btn.WindowRegion = region;
+        return btn;
     }
 }

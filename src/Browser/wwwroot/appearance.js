@@ -30,3 +30,7 @@ export function save(key, dark, reduced) {
     current = {key, dark, reduced};
     try { localStorage.setItem('ars.appearance', JSON.stringify(current)); } catch { /* Session only. */ }
 }
+
+export function openUrl(url) {
+    try { return Boolean(window.open(url, '_blank', 'noopener,noreferrer')); } catch { return false; }
+}

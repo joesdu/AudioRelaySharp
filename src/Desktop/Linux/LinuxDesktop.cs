@@ -1,20 +1,14 @@
-using AwAUI.Platform;
-using AwAUI.UI;
+using WowUI.Desktop;
+using WowUI.Platform.Abstractions;
 
 namespace Relay;
 
 internal static class LinuxDesktop
 {
-    public static void Mount(StudioHost host, Window window, string lockPath)
+    public static void Mount(StudioHost host, WowUIDesktopSession session, string lockPath)
     {
-        var handle = window.TryGetPlatformHandle();
-        if (handle is { HandleDescriptor: "XID" })
-            host.BindCaption = new X11Caption(window).Bind;
-
-        // A second launch touches the existing per-profile lock. Only enable
-        // background minimization once there is a way back without a tray.
-        var dispatcher = Application.Current?.Platform.Backend?.Dispatcher;
-        if (dispatcher == null) return;
+        var window = session.Window;
+        var dispatcher = session.Dispatcher;
         FileSystemWatcher? watcher = null;
         try
         {
@@ -24,22 +18,26 @@ internal static class LinuxDesktop
             };
             watcher.Changed += (_, _) => dispatcher.Post(() =>
             {
-                if (!window.IsVisible || window.WindowState == WindowState.Minimized)
-                    window.BringToFront();
+                if (!window.IsVisible || window.IsMinimized)
+                {
+                    window.Restore();
+                    window.TryActivate();
+                }
             });
             watcher.Error += (_, _) => dispatcher.Post(() =>
             {
                 host.MinimizeToBackground = false;
-                if (!window.IsVisible) window.BringToFront();
+                if (!window.IsVisible)
+                {
+                    window.Restore();
+                    window.TryActivate();
+                }
             });
             watcher.EnableRaisingEvents = true;
-            window.Closed += _ => watcher.Dispose();
+            window.Destroying += () => watcher.Dispose();
 
-            // niri has no traditional minimized state. Other compositors
-            // continue to receive xdg_toplevel.set_minimized.
             var desktops = Environment.GetEnvironmentVariable("XDG_CURRENT_DESKTOP")?.Split(':');
-            host.MinimizeToBackground = handle is { HandleDescriptor: "wl_surface" } &&
-                desktops?.Contains("niri", StringComparer.OrdinalIgnoreCase) == true;
+            host.MinimizeToBackground = desktops?.Contains("niri", StringComparer.OrdinalIgnoreCase) == true;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

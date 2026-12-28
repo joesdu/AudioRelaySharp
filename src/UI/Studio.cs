@@ -1,13 +1,7 @@
-using AwAUI;
-using AwAUI.Platform;
-using AwAUI.UI;
-using AwAUI.Svg;
-using AwAUI.Themes.Fluent;
-using QRCoder;
-using A = AwA.Arc.ArcIcons;
-using Button = AwAUI.UI.Button;
-using Text = AwAUI.UI.Text;
-using Svg = AwAUI.UI.Svg;
+using WowUI.Core;
+using WowUI.Platform.Abstractions;
+using WowUI.Rendering.Abstractions;
+using WowUI.Style;
 
 namespace Relay;
 
@@ -18,129 +12,189 @@ public sealed class StudioHost(RelayEngine engine)
     public Func<bool, Task>? Web { get; init; }
     public Func<string, Task>? Prepare { get; init; }
     public ICableSetup? Cable { get; init; }
-    public Action<Window>? MountWindow { get; init; }
-    public Action<Div>? BindCaption { get; set; }
+    public Action<Studio>? MountStudio { get; init; }
+    public Action<StudioNode>? BindCaption { get; set; }
     public bool MinimizeToBackground { get; set; }
     public Action<bool>? ApplyDarkMode { get; init; }
     public Action? StopService { get; init; }
     public Func<string>? WebUrl { get; init; }
     public bool TrayAvailable { get; set; }
+    public IStudioPlatformServices PlatformServices { get; set; } = NullStudioPlatformServices.Instance;
+    public Func<FontRegistration?>? CustomFontProvider { get; init; }
 }
 
-public sealed class StudioApp(StudioHost host) : Application
+public sealed partial class Studio : WowComponent
 {
-    public static void RegisterFallback(AwAUI.Text.FontCollection fonts)
+    private readonly StudioHost host;
+    private readonly StudioMotion motion = new();
+    private readonly StudioControls.TextBoxStore textBoxes = new();
+    private readonly List<Action> refreshMetrics = [];
+    private readonly float[] queueHistory = new float[96], rttHistory = new float[96];
+
+    private IStudioPlatformServices Platform => host.PlatformServices;
+    private RelayEngine Engine => host.Engine;
+    private Profile Prefs => Engine.Profile;
+    private Config C => Prefs.Read;
+
+    private StudioReconciler? _reconciler;
+    private NodeArena? _arena;
+    private NodeId _rootContainer = NodeId.None;
+    private IDisposable? _windowStateSub;
+    private UpdatePanel? updates;
+    private Timer? timer;
+    private int pending, tab, tick, bufferDraft, connectionView;
+    private int _redrawQueued;
+    private bool _disposed;
+    private Meter? chartMeter;
+    private float chartLimit = 20f;
+    private long chartSampleAt;
+    private const int ChartPeriod = 200;
+    private int lastFingerprint;
+    private long lastFullUpdate, lastMetric;
+    private bool mobile, loading, refreshAgain;
+    private string address = "", draftName = "", currentPopup = "", notice = "";
+    private string? _openSelectKey;
+    private string[] ips = [];
+    private long expires, scanUntil;
+    private const int ScanDuration = 900;
+    private IReadOnlyList<Device> devices = [];
+    private Link? editing;
+    private Target? selected;
+    private Route? custom, connecting;
+    private int? volumeDraft;
+    private long volumeChanged;
+    private int ipIndex;
+
+    public Studio(StudioHost host)
     {
-        using var stream = typeof(StudioApp).Assembly.GetManifestResourceStream("Relay.Chinese.otf");
-        if (stream == null) return;
-        using var buffer = new MemoryStream();
-        stream.CopyTo(buffer);
-        fonts.Register(buffer.ToArray());
+        this.host = host;
     }
 
-    protected override Node CreateMainView() => new Studio(host);
-    protected override void ConfigureMainWindow(WindowOptions options)
-    {
-        options.Title = "AudioRelaySharp";
-        options.Size = new Size(1100, 744);
-        options.MinWidth = 390;
-        options.MinHeight = 520;
-        if (OperatingSystem.IsWindows() && Platform.Screens is { IsSupported: true } screens &&
-            screens.Primary.WorkingArea is { Width: > 0, Height: > 0 } work)
-        {
-            // WorkingArea already excludes the taskbar and accounts for DPI.
-            // Leave room for the frame so bottom navigation is visible on first launch.
-            options.Size = new Size(Math.Clamp(work.Width - 32, 390, options.Size.Width),
-                Math.Clamp(work.Height - 32, 520, options.Size.Height));
-        }
-        if (Studio.CustomTitleBar)
-        {
-            options.Decorations = WindowDecorations.ExtendClientArea;
-            options.Theme = host.Engine.Profile.Read.Dark ? WindowTheme.Dark : WindowTheme.Light;
-        }
-    }
-}
+    public static FontRegistration CreateFallbackFontRegistration() => FontRegistration.FromStream(
+        familyAlias: "RelayChinese",
+        streamFactory: static () => typeof(Studio).Assembly.GetManifestResourceStream("Relay.Chinese.otf"),
+        lazyLoad: false,
+        scriptCoverage: FontScriptCoverage.Cjk | FontScriptCoverage.Latin,
+        deduplicationId: "Relay.Chinese.otf");
 
-public sealed partial class Studio(StudioHost host) : Component
-{
-    RelayEngine Engine => host.Engine;
-    Profile Prefs => Engine.Profile;
-    Config C => Prefs.Read;
-    protected override string? GlobalStyleSheet => StudioStyle.Css;
-    readonly StudioMotion motion = new();
-    UpdatePanel? updates;
-    Timer? timer;
-    int pending, tab, tick, bufferDraft, connectionView;
-    readonly float[] queueHistory = new float[96], rttHistory = new float[96];
-    Meter? chartMeter;
-    float chartLimit = 20;
-    long chartSampleAt;
-    const int ChartPeriod = 200;
-    int lastFingerprint;
-    long lastFullUpdate, lastMetric;
-    readonly List<Action> refreshMetrics = [];
-    void Tab(int value)
+    public static FontRegistryOptions CreateFontOptions() => new()
     {
-        tab = value;
-        RefreshDevices();
-    }
-    bool mobile, loading, refreshAgain;
-    string address = "", draftName = "", currentPopup = "", notice = "";
-    IBackButtonService? backButton;
-    string popup
+        LazyLoadCjkFonts = true,
+        LazyLoadEmojiFonts = true,
+        IncludeSystemDefaultFonts = true,
+        DefaultFallbackChain = OperatingSystem.IsWindows()
+            ? [
+                FontRegistryOptions.DefaultSansFamily,
+                FontRegistryOptions.DefaultCjkFamily,
+                "RelayChinese",
+                FontRegistryOptions.DefaultMonoFamily,
+                FontRegistryOptions.DefaultEmojiFamily
+            ]
+            : [
+                FontRegistryOptions.DefaultSansFamily,
+                "RelayChinese",
+                FontRegistryOptions.DefaultCjkFamily,
+                FontRegistryOptions.DefaultMonoFamily,
+                FontRegistryOptions.DefaultEmojiFamily
+            ],
+        CustomFonts = [CreateFallbackFontRegistration()]
+    };
+
+    private string popup
     {
         get => currentPopup;
         set
         {
             if (currentPopup == value) return;
-            if (backButton != null)
-            {
-                if (value.Length == 0) backButton.BackRequested -= Back;
-                else if (currentPopup.Length == 0) backButton.BackRequested += Back;
-            }
+            _openSelectKey = null;
             if (currentPopup == "stats") chartMeter = null;
             currentPopup = value;
         }
     }
-    void Back()
-    {
-        if (Engine.Requests.Length == 0) CloseSheet();
-    }
-    string[] ips = [];
-    long expires, scanUntil;
-    const int ScanDuration = 900;
-    IReadOnlyList<Device> devices = [];
-    Link? editing;
-    Target? selected;
-    Route? custom, connecting;
-    int? volumeDraft;
-    long volumeChanged;
-    int ipIndex;
-    string Ip => ips.ElementAtOrDefault(ipIndex) ?? ips.FirstOrDefault() ?? "127.0.0.1";
-    string LocalAddress => C.Port == Config.DefaultPort ? Ip : Ip + ":" + C.Port;
 
-    protected override void OnMount()
+    private string Ip => ips.ElementAtOrDefault(ipIndex) ?? ips.FirstOrDefault() ?? "127.0.0.1";
+    private string LocalAddress => C.Port == Config.DefaultPort ? Ip : Ip + ":" + C.Port;
+
+    /// <summary>Opens a specific tab programmatically (used by visual snapshot tests and deep links).</summary>
+    public void SelectTab(int value)
     {
-        draftName = C.Name;
-        if (HostWindow is { } win)
-        {
-            host.MountWindow?.Invoke(win);
-            if (CustomTitleBar) AttachTitleBar(win);
-        }
-        SetTheme();
-        motion.Mount(Root?.Host);
-        backButton = Root?.Host?.Window.GetFeature<IBackButtonService>();
+        tab = Math.Clamp(value, 0, 2);
+        _openSelectKey = null;
         RefreshDevices();
-        var dispatcher = Root?.Host?.Dispatcher;
-        updates = new UpdatePanel(C.Updates, value => Prefs.Update(c => c with { Updates = value }),
-            L, Invalidate, Platform, dispatcher);
+        InvalidateNow();
+    }
+
+    /// <summary>Updates theme color key programmatically (used by visual snapshot tests).</summary>
+    public void SetThemeKey(string key)
+    {
+        Prefs.Update(c => c with { Theme = StudioTheme.Find(key).Key });
+        InvalidateNow();
+    }
+
+    /// <summary>Updates dark/light mode programmatically (used by visual snapshot tests).</summary>
+    public void SetDarkMode(bool dark)
+    {
+        SetDark(dark);
+        InvalidateNow();
+    }
+
+    /// <summary>Opens or closes an overlay sheet programmatically (used by visual snapshot tests).</summary>
+    public void OpenSheet(string name)
+    {
+        if (name is "quality" or "modes") pickerParent = "";
+        popup = name;
+        InvalidateNow();
+    }
+
+    /// <summary>Forces an immediate synchronous reconciliation and canvas repaint pass.</summary>
+    public void InvalidateNow()
+    {
+        if (_disposed || _reconciler == null || _arena == null) return;
+        CommitTree();
+    }
+
+    protected override NodeId Build(ref ComponentMountContext ctx, ref DisposableBag disposables)
+    {
+        _arena = ctx.Arena;
+        _rootContainer = ctx.CreateElement(ElementTag.Div, "AudioRelaySharpRoot");
+        var rootStyle = new StyleDeclaration
+        {
+            WidthLength = CssLength.Percent(100),
+            HeightLength = CssLength.Percent(100),
+            IsFlexRow = false
+        };
+        StyleResolver.SetInlineStyle(_arena, _rootContainer, rootStyle);
+        StyleResolver.AddGlobalStyleSheet(_arena, StudioStyle.Sheet);
+
+        _reconciler = new StudioReconciler(_arena, _rootContainer);
+        disposables.Add(new StudioCallbackDisposable(OnUnmount));
+
+        draftName = C.Name;
+        host.MountStudio?.Invoke(this);
+        SetTheme();
+        motion.Mount(Platform, _reconciler);
+        Platform.FrameCompleted += OnFrameCompleted;
+        if (Platform.HasBackButton) Platform.BackRequested += Back;
+        _windowStateSub = Platform.SubscribeWindowState(WindowChanged);
+        if (CustomTitleBar) AttachTitleBar();
+
+        CommitTree();
+        RefreshDevices();
+
+        updates = new UpdatePanel(
+            C.Updates,
+            value => Prefs.Update(c => c with { Updates = value }),
+            L,
+            Invalidate,
+            Platform);
+
         timer = new Timer(_ =>
         {
-            if (dispatcher == null || Interlocked.Exchange(ref pending, 1) != 0) return;
-            dispatcher.Post(() =>
+            if (_disposed || Interlocked.Exchange(ref pending, 1) != 0) return;
+            Platform.Post(() =>
             {
                 Interlocked.Exchange(ref pending, 0);
-                if (Root == null) return;
+                if (_disposed || _reconciler == null) return;
                 var now = Environment.TickCount64;
                 if (volumeDraft != null && now - volumeChanged > 350) FlushVolume();
                 if (!motion.Visible) return;
@@ -161,14 +215,13 @@ public sealed partial class Studio(StudioHost host) : Component
                     if (editing.Route?.Receive == true) Sample(queueHistory, m.Queue.QueuedMs);
                     Sample(rttHistory, m.Rtt);
                     float max = Math.Max(queueHistory.Max(), rttHistory.Max());
-                    chartLimit = Math.Max(20f, MathF.Ceiling(max / 10) * 10);
+                    chartLimit = Math.Max(20f, MathF.Ceiling(max / 10f) * 10f);
                     chartSampleAt = now;
                 }
 
-                // Sparse updates for text, status and discovery. Graph animation
-                // runs independently, including while these values are constant.
                 var fingerprint = HashCode.Combine(request, Engine.Status, Engine.Hosting, C, NarrowLayout,
                     now < expires, LocalAddress, Engine.Paused);
+                fingerprint = HashCode.Combine(fingerprint, _openSelectKey, Platform.ViewportWidth, Platform.ViewportHeight);
                 if (tab == 2) fingerprint = HashCode.Combine(fingerprint, PaletteColumns, ShortSettings);
                 foreach (var item in Engine.Radar?.Devices ?? [])
                     fingerprint = HashCode.Combine(fingerprint, item.Device, item.Sends, item.Receives);
@@ -182,73 +235,122 @@ public sealed partial class Studio(StudioHost host) : Component
                 {
                     lastFingerprint = fingerprint;
                     lastFullUpdate = now;
-                    Invalidate();
+                    CommitTree();
                 }
                 else if (sampled || (popup.Length == 0 && request == null && now - lastMetric >= 300))
                 {
                     lastMetric = now;
                     foreach (var refresh in refreshMetrics) refresh();
+                    _reconciler.RefreshMetrics();
                 }
             });
         }, null, 60, 100);
-        Invalidate();
+
+        return _rootContainer;
     }
 
-    void ResetChart(Meter meter)
+    private void OnFrameCompleted()
     {
-        chartMeter = meter;
-        Array.Clear(queueHistory);
-        Array.Clear(rttHistory);
-        chartLimit = 20;
-        chartSampleAt = 0;
+        if (_disposed || _reconciler == null) return;
+        _reconciler.RepaintCanvasesIfResizedOrDirty(forceAll: false);
     }
 
-    static void Sample(float[] samples, float value)
+    private void OnUnmount()
     {
-        Array.Copy(samples,1,samples,0,samples.Length-1);
-        samples[^1] = value;
-    }
-
-    protected override void OnUnmount()
-    {
+        if (_disposed) return;
+        _disposed = true;
         timer?.Dispose();
+        timer = null;
         updates?.Dispose();
         updates = null;
+        Platform.FrameCompleted -= OnFrameCompleted;
+        if (Platform.HasBackButton) Platform.BackRequested -= Back;
+        _windowStateSub?.Dispose();
+        _windowStateSub = null;
         DetachTitleBar();
         motion.Dispose();
         refreshMetrics.Clear();
         chartMeter = null;
-        if (backButton != null) backButton.BackRequested -= Back;
-        backButton = null;
+        _reconciler?.Dispose();
+        _reconciler = null;
+        if (_arena != null)
+        {
+            StyleResolver.RemoveGlobalStyleSheet(_arena, StudioStyle.Sheet);
+        }
         FlushVolume();
     }
 
-    void RefreshIps()
+    private void Back()
+    {
+        if (Engine.Requests.Length == 0) CloseSheet();
+    }
+
+    private void Tab(int value)
+    {
+        tab = value;
+        _openSelectKey = null;
+        RefreshDevices();
+    }
+
+    private void Invalidate()
+    {
+        if (_disposed) return;
+        if (Interlocked.Exchange(ref _redrawQueued, 1) != 0) return;
+        Platform.Post(() =>
+        {
+            Interlocked.Exchange(ref _redrawQueued, 0);
+            if (!_disposed) CommitTree();
+        });
+    }
+
+    private void CommitTree()
+    {
+        if (_disposed || _reconciler == null || _arena == null) return;
+        var tree = BuildTree();
+        _reconciler.Commit(tree);
+        Platform.RequestFrame();
+    }
+
+    private void ResetChart(Meter meter)
+    {
+        chartMeter = meter;
+        Array.Clear(queueHistory);
+        Array.Clear(rttHistory);
+        chartLimit = 20f;
+        chartSampleAt = 0;
+    }
+
+    private static void Sample(float[] samples, float value)
+    {
+        Array.Copy(samples, 1, samples, 0, samples.Length - 1);
+        samples[^1] = value;
+    }
+
+    private void RefreshIps()
     {
         ips = Lan.Addresses().Select(x => x.ToString()).ToArray();
         if (ipIndex >= ips.Length) ipIndex = 0;
     }
-    void RefreshDevices()
+
+    private void RefreshDevices()
     {
         if (loading) { refreshAgain = true; return; }
         loading = true;
         RefreshIps();
         Engine.Radar?.Refresh();
-        var dispatcher = Root?.Host?.Dispatcher;
         _ = Task.Run(() =>
         {
             try
             {
                 var list = Engine.Backend.Devices();
-                dispatcher?.Post(() => Loaded(list, null));
+                Platform.Post(() => Loaded(list, null));
             }
-            catch (Exception e) { dispatcher?.Post(() => Loaded(null, e)); }
+            catch (Exception e) { Platform.Post(() => Loaded(null, e)); }
         });
 
         void Loaded(IReadOnlyList<Device>? list, Exception? error)
         {
             loading = false;
-            // A scan started before driver setup may no longer describe this machine.
             if (refreshAgain) { refreshAgain = false; RefreshDevices(); return; }
             if (list == null) { Toast(error!.Message); return; }
             devices = list;
@@ -257,77 +359,95 @@ public sealed partial class Studio(StudioHost host) : Component
             Invalidate();
         }
     }
-    void SetTheme()
+
+    private void SetTheme()
     {
-        if (Root != null) FluentTheme.SetVariant(Root, C.Dark ? FluentThemeVariant.Dark : FluentThemeVariant.Light);
-        if (titleWindow != null) titleWindow.Theme = C.Dark ? WindowTheme.Dark : WindowTheme.Light;
+        if (_arena != null)
+        {
+            StyleResolver.SetMediaEnvironment(
+                _arena,
+                prefersDark: C.Dark,
+                prefersReducedMotion: C.ReduceMotion || Platform.PrefersReducedMotion,
+                scaleFactor: Platform.ScaleFactor);
+        }
+        Platform.ApplyDarkMode(C.Dark);
         host.ApplyDarkMode?.Invoke(C.Dark);
     }
-    void SetDark(bool value)
+
+    private void SetDark(bool value)
     {
         Update(c => c with { Dark = value });
         SetTheme();
     }
 
-    void Toast(string text)
+    private void Toast(string text)
     {
         notice = text;
         expires = Environment.TickCount64 + 5500;
         Invalidate();
     }
-    void Do(Action action)
+
+    private void Do(Action action)
     {
         try { action(); }
         catch (Exception ex) { Toast(ex.Message); }
         Invalidate();
     }
-    async void Run(Func<Task> action)
+
+    private async void Run(Func<Task> action)
     {
         try { await action(); }
         catch (Exception e) { Toast(e.Message); }
         Invalidate();
     }
-    void Update(Func<Config,Config> update) => Do(() => Prefs.Update(update));
 
-    static Div D(string cls, params Node?[] nodes) => new() { Class = cls, Children = new NodeList(nodes.AsSpan()) };
-    string L(string value) => C.English ? Words.En(value) : value;
-    Text T(string label, string cls = "") => new(L(label)) { Class = cls };
-    static Svg I(SvgDocument icon, string cls = "icon") => new(icon) { Class = cls };
-    static Div Line() => D("rule");
-    Div Badge(string text, bool active = false) => D(active ? "pill on" : "pill", D("dot"), T(text));
-    Button B(string label, SvgDocument? icon, Action click, string cls = "") => new()
-    {
-        Class = "btn " + cls, OnClick = _ => Do(click),
-        Children = [icon != null ? I(icon) : null, label.Length == 0 ? null : T(label)]
-    };
-    Button Nav(string name, SvgDocument icon, int index) => new()
-    {
-        Class = tab == index ? "navbtn active" : "navbtn",
-        OnClick = _ => Do(() => Tab(index)),
-        Children = [I(icon), T(name)]
-    };
+    private void Update(Func<Config, Config> update) => Do(() => Prefs.Update(update));
 
-    Node Edit(string id, string text, string placeholder, Action<string> changed, Action submit) =>
-        new AwAUI.Controls.TextBox { Id = id, Class = "entry", Text = text, Watermark = L(placeholder),
-            TextChanged = changed, OnSubmit = _ => submit() };
+    private static StudioNode D(string cls, params StudioNode?[] nodes) => StudioNode.Div(cls, nodes);
+    private string L(string value) => C.English ? Words.En(value) : value;
+    private StudioNode T(string label, string cls = "") => StudioNode.TextNode(L(label), cls);
+    private static StudioNode I(NodeVectorPathSpec icon, string cls = "icon") => StudioNode.Icon(icon, cls);
+    private static StudioNode Line() => D("rule");
+    private StudioNode Badge(string text, bool active = false) => D(active ? "pill on" : "pill", D("dot"), T(text));
 
-    Node Tabs(string[] labels, int index, Action<int> change, bool enabled = true)
+    private StudioNode B(string label, NodeVectorPathSpec? icon, Action click, string cls = "") =>
+        StudioNode.Button(
+            "btn " + cls,
+            () => Do(click),
+            icon != null ? I(icon) : null,
+            label.Length == 0 ? null : T(label));
+
+    private StudioNode Nav(string name, NodeVectorPathSpec icon, int index) =>
+        StudioNode.Button(
+            tab == index ? "navbtn active" : "navbtn",
+            () => Do(() => Tab(index)),
+            I(icon),
+            T(name));
+
+    private StudioNode Edit(string id, string text, string placeholder, Action<string> changed, Action submit) =>
+        StudioControls.TextBox(textBoxes, Platform, id, text, L(placeholder), changed, submit, Invalidate);
+
+    private StudioNode Tabs(string[] labels, int index, Action<int> change, bool enabled = true)
     {
         var tabs = D(enabled ? "tabs" : "tabs dim");
         for (int i = 0; i < labels.Length; i++)
         {
             int slot = i;
-            tabs.Children.Add(new Button { Class = index == i ? "radio active" : "radio",
-                Disabled = !enabled, OnClick = enabled ? _ => Do(() => change(slot)) : null, Children = [T(labels[i])] });
+            var btn = StudioNode.Button(
+                index == i ? "radio active" : "radio",
+                enabled ? () => Do(() => change(slot)) : null,
+                T(labels[i]));
+            btn.Disabled = !enabled;
+            tabs.Add(btn);
         }
         return tabs;
     }
 
-    bool NarrowLayout => OperatingSystem.IsAndroid() || Root?.ViewportSize.Width is > 0 and < 900;
-    int PaletteColumns => ThemePicker.Columns(Root?.ViewportSize.Width ?? 0);
-    bool ShortSettings => NarrowLayout && PaletteColumns == 6 && Root?.ViewportSize.Height is > 0 and < 465;
+    private bool NarrowLayout => OperatingSystem.IsAndroid() || Platform.ViewportWidth is > 0 and < 900;
+    private int PaletteColumns => ThemePicker.Columns(Platform.ViewportWidth);
+    private bool ShortSettings => NarrowLayout && PaletteColumns == 6 && Platform.ViewportHeight is > 0 and < 465;
 
-    protected override Node Build()
+    private StudioNode BuildTree()
     {
         refreshMetrics.Clear();
         var cfg = C;
@@ -336,65 +456,111 @@ public sealed partial class Studio(StudioHost host) : Component
         mobile = NarrowLayout;
         var links = Engine.Links;
         var request = Engine.Requests.FirstOrDefault();
-        var nav = D("nav", Nav("传输台", A.Activity, 0), Nav("音频路由", A.SlidersHorizontal, 1), Nav("设置", A.Settings, 2));
+        var nav = D("nav", Nav("传输台", StudioIcons.Activity, 0), Nav("音频路由", StudioIcons.SlidersHorizontal, 1), Nav("设置", StudioIcons.Settings, 2));
         var body = D("body");
         bool notifying = Environment.TickCount64 < expires;
         var status = notifying ? notice : Engine.Status;
         if (status.Length > 0)
         {
             var action = notifying ? null : CableRecovery(status);
-            body.Children.Add(D("split notice", action == null ? T(status,"grow") : D("stack grow",T(status),action),
-                B("",A.X,() => { Engine.Status = ""; expires = 0; }, "square ghost")));
+            body.Add(D("split notice",
+                action == null ? T(status, "grow") : D("stack grow", T(status), action),
+                B("", StudioIcons.X, () => { Engine.Status = ""; expires = 0; }, "square ghost")));
         }
+
         switch (tab)
         {
             case 0:
-                if (updates?.Announcement(mobile) is { } update) body.Children.Add(update);
-                body.Children.Add(Hero(links));
-                foreach (var link in links) body.Children.Add(Session(link));
-                body.Children.Add(D(mobile ? "col" : "columns console", Peers(links), Quick(links)));
-                body.Children.Add(D("split wrap", D("row", I(A.ShieldCheck), T("本地直连 · 原生传输使用加密","quiet")),
-                    T("48 kHz   /   16 bit   /   Opus + PCM","tiny")));
+                if (updates?.Announcement(mobile) is { } update) body.Add(update);
+                body.Add(Hero(links));
+                foreach (var link in links) body.Add(Session(link));
+                body.Add(D(mobile ? "col" : "columns console", Peers(links), Quick(links)));
+                body.Add(D("split wrap",
+                    D("row", I(StudioIcons.ShieldCheck), T("本地直连 · 原生传输使用加密", "quiet")),
+                    T("48 kHz   /   16 bit   /   Opus + PCM", "tiny")));
                 break;
-            case 1: Routing(body); break;
-            case 2: Settings(body); break;
+            case 1:
+                Routing(body);
+                break;
+            case 2:
+                Settings(body);
+                break;
         }
+
         if (request != null || popup.Length > 0)
         {
             refreshMetrics.Clear();
             motion.Begin(cfg.ReduceMotion, theme, cfg.Dark);
         }
-        Node? overlay = request != null ? Pair(request) : popup switch
+
+        StudioNode? overlay = request != null
+            ? Pair(request)
+            : popup switch
+            {
+                "stats" => StatsSheet(),
+                "buffer" => BufferSheet(),
+                "quality" => QualitySheet(),
+                "modes" => ModeSheet(),
+                "web" => WebSheet(),
+                "connect" => ConnectSheet(),
+                "route" => RouteSheet(),
+                "cable" => CableSheet(),
+                "usb" => UsbSheet(),
+                "mac" => MacSheet(),
+                "forget" => ForgetSheet(),
+                _ => null
+            };
+
+        var stage = new StudioNode
         {
-            "stats" => StatsSheet(), "buffer" => BufferSheet(),
-            "quality" => QualitySheet(), "modes" => ModeSheet(),
-            "web" => WebSheet(), "connect" => ConnectSheet(), "route" => RouteSheet(),
-            "cable" => CableSheet(), "usb" => UsbSheet(), "mac" => MacSheet(), "forget" => ForgetSheet(), _ => null
+            Tag = ElementTag.Div,
+            Class = "stage",
+            Key = tab switch { 0 => "stage-0-" + (-connectionView), 2 => "stage-2-" + (ShortSettings ? 9 : 2 + PaletteColumns), _ => "stage-" + tab },
+            ResetScrollOnKeyChange = true,
+            Inert = overlay != null,
+            Children = { body }
         };
-        bool resize = LinuxDesktop && titleWindow is { Resizable: true, WindowState: WindowState.Normal };
-        var stage = D(resize ? "stage inset-scroll" : "stage", body);
+
         var top = TitleBar(theme, nav, links.Any(x => x.Connected), overlay != null);
-        // A manual connection can start from well below the fold. Bring the
-        // new session card into view once, without disturbing later scrolling.
-        // Changing the number of columns moves the first row of settings.
-        // Start at its top on rotation, but preserve scrolling when changing colors.
-        stage.Key = tab switch { 0 => -connectionView, 2 => ShortSettings ? 9 : 2 + PaletteColumns, _ => tab };
-        if (overlay != null) stage.Attributes["inert"] = "";
-        var app = D("app hue-" + theme.Key + (cfg.ReduceMotion ? " still" : "") + (mobile ? " mobile" : "") + (OperatingSystem.IsAndroid() ? " android" : "") + (CustomTitleBar ? " extended" : "") + (cfg.Dark ? "" : " light"),
-            top, stage, mobile ? nav : null, overlay);
-        if (resize) AddResizeHandles(app);
+        var appCls = "app hue-" + theme.Key
+            + (cfg.ReduceMotion ? " still" : "")
+            + (mobile ? " mobile" : "")
+            + (OperatingSystem.IsAndroid() ? " android" : "")
+            + (CustomTitleBar ? " extended" : "")
+            + (cfg.Dark ? "" : " light");
+
+        var app = D(appCls, top, stage, mobile ? nav : null, overlay);
+        app.Key = "studio-app-root";
+        app.OnPointerDown = _ =>
+        {
+            if (_openSelectKey != null)
+            {
+                _openSelectKey = null;
+                Invalidate();
+            }
+        };
         app.OnKeyDown = e =>
         {
-            if (e.Key == "Escape" && popup.Length != 0 && request == null && !e.DefaultPrevented)
+            var key = (VirtualKey)e.KeyCode;
+            if (key == VirtualKey.Escape && !e.IsDefaultPrevented)
             {
-                e.PreventDefault();
-                CloseSheet();
+                if (_openSelectKey != null)
+                {
+                    _openSelectKey = null;
+                    e.PreventDefault();
+                    Invalidate();
+                }
+                else if (popup.Length != 0 && request == null)
+                {
+                    e.PreventDefault();
+                    CloseSheet();
+                }
             }
         };
         return app;
     }
 
-    Node Hero(Link[] links)
+    private StudioNode Hero(Link[] links)
     {
         bool on = Engine.Hosting;
         int active = links.Count(l => l.Connected);
@@ -407,6 +573,7 @@ public sealed partial class Studio(StudioHost host) : Component
             detail = L(direction) + "   ·   " + string.Join(C.English ? ", " : "、",
                 links.Where(l => l.Connected).Take(3).Select(l => l.Name));
         }
+
         float Peak()
         {
             float peak = 0;
@@ -417,24 +584,33 @@ public sealed partial class Studio(StudioHost host) : Component
             }
             return peak;
         }
+
         var art = D("visual", motion.Wave(active > 0 ? Peak : null));
-        var left = D("col grow", T(on ? "SHARING   /   正在共享" :
-            active > 0 ? "LIVE AUDIO   /   实时传输" : "LOCAL AUDIO   /   本机", "tag"),
-            T(Engine.Paused && active > 0 ? "音频已暂停" : active > 0 ? (C.English ? active == 1 ? "1 device connected" : $"{active} devices connected" : $"{active} 台设备已连接") : on ? "等待设备接入" : "共享本机音频", "h1"),
-            T(detail,"quiet"),
+        var left = D("col grow",
+            T(on ? "SHARING   /   正在共享" :
+              active > 0 ? "LIVE AUDIO   /   实时传输" : "LOCAL AUDIO   /   本机", "tag"),
+            T(Engine.Paused && active > 0 ? "音频已暂停" :
+              active > 0 ? (C.English ? active == 1 ? "1 device connected" : $"{active} devices connected" : $"{active} 台设备已连接") :
+              on ? "等待设备接入" : "共享本机音频", "h1"),
+            T(detail, "quiet"),
             mobile ? art : null,
             D("row wrap heroaction",
-                B(on ? "停止共享" : "开启共享", on ? A.Square : A.ArrowUpFromLine,
+                B(on ? "停止共享" : "开启共享", on ? StudioIcons.Square : StudioIcons.ArrowUpFromLine,
                     () => Run(() => Serve(!on)), on ? "stop" : "main"),
-                host.Web != null ? B("浏览器连接", A.Globe, () => popup = "web", "secondary") :
-                    B("USB 连接", A.Link, () => popup = "usb", "secondary")));
+                host.Web != null
+                    ? B("浏览器连接", StudioIcons.Globe, () => popup = "web", "secondary")
+                    : B("USB 连接", StudioIcons.Link, () => popup = "usb", "secondary")));
         return D(mobile ? "hero" : "hero desktophero", D("split", left, mobile ? null : art));
     }
 
-    async Task Serve(bool enable)
+    private async Task Serve(bool enable)
     {
         if (enable && C.HostSink == "off" && C.HostSource == "off")
-        { tab = 1; Toast("请先选择要共享的音频源或接收设备"); return; }
+        {
+            tab = 1;
+            Toast("请先选择要共享的音频源或接收设备");
+            return;
+        }
         if (enable && host.Prepare != null) await host.Prepare(C.HostSource);
         Engine.Serve(enable);
         Update(c => c with { Host = enable, Web = enable && c.Web });
@@ -444,56 +620,70 @@ public sealed partial class Studio(StudioHost host) : Component
             if (Engine.Links.All(x => x.Incoming)) host.StopService?.Invoke();
         }
     }
-    Node Peers(Link[] links)
+
+    private StudioNode Peers(Link[] links)
     {
         bool scanning = scanUntil > Environment.TickCount64;
         var nearby = Engine.Radar?.Devices ?? [];
         var list = nearby.Select(x => x.Device).Concat(C.Saved).DistinctBy(d => d.Id.Length > 0 ? d.Id : d.Key)
             .Where(t => links.All(l => l.Key != t.Key && (t.Id.Length == 0 || t.Id != l.Identity))).ToArray();
-        var card = D("card", D("split", D("row", T("附近设备","h2"), T(list.Length.ToString(), "pill")),
-            B(scanning ? "搜索中" : "刷新", A.RefreshCw, () =>
-            {
-                scanUntil = Environment.TickCount64 + ScanDuration;
-                RefreshDevices();
-            }, scanning ? "small ghost refreshing" : "small ghost")));
+        var card = D("card",
+            D("split",
+                D("row", T("附近设备", "h2"), T(list.Length.ToString(), "pill")),
+                B(scanning ? "搜索中" : "刷新", StudioIcons.RefreshCw, () =>
+                {
+                    scanUntil = Environment.TickCount64 + ScanDuration;
+                    RefreshDevices();
+                }, scanning ? "small ghost refreshing" : "small ghost")));
         if (list.Length == 0)
         {
-            Node radar = scanning && !motion.Reduced
-                ? motion.Canvas("radar", context => StudioArt.Radar(context.DrawingContext, context.ContentBox,
-                    1 - Math.Clamp((scanUntil - Environment.TickCount64) / (float)ScanDuration, 0, 1), motion.Theme, motion.Dark))
-                : new PaintSurface((ctx, r) => StudioArt.Radar(ctx, r, 0, motion.Theme, motion.Dark)) { Class = "radar" };
-            card.Children.Add(D("blank", radar,
+            StudioNode radar = scanning && !motion.Reduced
+                ? motion.Canvas("radar", (w, h) => StudioArt.Radar(w, h,
+                    1f - Math.Clamp((scanUntil - Environment.TickCount64) / (float)ScanDuration, 0f, 1f), motion.Theme, motion.Dark))
+                : StudioNode.Surface("radar", (w, h) => StudioArt.Radar(w, h, 0f, motion.Theme, motion.Dark));
+            card.Add(D("blank", radar,
                 T(scanning ? "正在重新发现局域网设备" : links.Length > 0 ? "没有其他设备" : "尚未发现共享设备", "h3"),
-                T("在同一局域网的另一台设备上开启共享","quiet")));
+                T("在同一局域网的另一台设备上开启共享", "quiet")));
         }
+
         foreach (var t in list)
         {
-            var device = D("split peer",D("row grow", D("iconbox",I(A.Laptop)), D("stack grow", T(t.Name,"strong"),
-                T(t.Address + L(nearby.Any(x => x.Device.Key == t.Key) ? " · 在线" : " · 已保存"), "quiet"))),
-                B("连接",A.ArrowRight,() => Choose(t),"small solid"));
+            var device = D("split peer",
+                D("row grow",
+                    D("iconbox", I(StudioIcons.Laptop)),
+                    D("stack grow",
+                        T(t.Name, "strong"),
+                        T(t.Address + L(nearby.Any(x => x.Device.Key == t.Key) ? " · 在线" : " · 已保存"), "quiet"))),
+                B("连接", StudioIcons.ArrowRight, () => Choose(t), "small solid"));
             device.Key = t.Id.Length == 0 ? t.Key : t.Id;
-            card.Children.Add(device);
+            card.Add(device);
         }
-        card.Children.Add(Line());
+
+        card.Add(Line());
         void Manual() => Do(() => Choose(Target.Parse(address)));
-        card.Children.Add(D("row", Edit("address",address,"输入 IP 地址或 IP:端口",s => address = s,Manual),
-            B("连接",A.Link,Manual)));
+        card.Add(D("row",
+            Edit("address", address, "输入 IP 地址或 IP:端口", s => address = s, Manual),
+            B("连接", StudioIcons.Link, Manual)));
         return card;
     }
-    void Choose(Target t)
+
+    private void Choose(Target t)
     {
         selected = t.Id.Length > 0 ? t : C.Saved.FirstOrDefault(s => s.Key == t.Key) ?? t;
         connecting = C.Preferred(selected.Id, false);
         popup = "connect";
     }
-    void ChangeVolume(int value)
+
+    private void ChangeVolume(int value)
     {
-        foreach (var l in Engine.Links) if (l.Route?.Receive == true) l.Stats.Volume = value;
+        foreach (var l in Engine.Links)
+            if (l.Route?.Receive == true) l.Stats.Volume = value;
         volumeDraft = value;
         volumeChanged = Environment.TickCount64;
         Invalidate();
     }
-    void FlushVolume()
+
+    private void FlushVolume()
     {
         if (volumeDraft is not int value) return;
         volumeDraft = null;

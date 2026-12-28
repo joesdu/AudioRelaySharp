@@ -1,4 +1,4 @@
-using AwAUI.UI;
+using WowUI.Core;
 
 namespace Relay;
 
@@ -6,8 +6,8 @@ namespace Relay;
 // draft and decides whether a selection updates a live stream or a route draft.
 public sealed class PlaybackPicker(Func<string, string> translate)
 {
-    static Div D(string cls, params Node?[] nodes) => new() { Class = cls, Children = new NodeList(nodes.AsSpan()) };
-    Text T(string value, string cls = "") => new(translate(value)) { Class = cls };
+    private static StudioNode D(string cls, params StudioNode?[] nodes) => StudioNode.Div(cls, nodes);
+    private StudioNode T(string value, string cls = "") => StudioNode.TextNode(translate(value), cls);
 
     public string Summary(PlaybackBuffer value)
     {
@@ -15,51 +15,49 @@ public sealed class PlaybackPicker(Func<string, string> translate)
         return value.Ms == 0 ? name : $"{name} · {value.Ms} ms";
     }
 
-    public Node Field(string title, string value, Action open, string? reason = null, Node? icon = null, bool showHint = true)
+    public StudioNode Field(string title, string value, Action open, string? reason = null, StudioNode? icon = null, bool showHint = true)
     {
-        var button = new Button
-        {
-            Class = reason == null ? "selectfield" : "selectfield unavailable",
-            Disabled = reason != null,
-            AriaLabel = translate(title) + " · " + translate(value) + (reason == null ? "" : " · " + translate(reason)),
-            Children = [icon, T(title, "strong grow"), T(value,"selection"),
-                reason == null ? D("chevron") : null],
-            OnClick = reason == null ? _ => open() : null
-        };
+        var button = StudioNode.Button(
+            reason == null ? "selectfield" : "selectfield unavailable",
+            reason == null ? open : null,
+            icon,
+            T(title, "strong grow"),
+            T(value, "selection"),
+            reason == null ? D("chevron") : null);
+        button.Disabled = reason != null;
+        button.AriaLabel = translate(title) + " · " + translate(value) + (reason == null ? "" : " · " + translate(reason));
         return reason == null || !showHint ? button : D("stack", button, T(reason, "tiny"));
     }
 
-    public Button Option(string name, string detail, string? value, bool selected, Action choose, bool compact = false)
+    public StudioNode Option(string name, string detail, string? value, bool selected, Action choose, bool compact = false)
     {
-        var row = new Button
-        {
-            Class = "choice" + (compact ? " compact" : "") + (selected ? " chosen" : ""),
-            Role = Role.Radio,
-            AriaLabel = translate(name) + (value == null ? "" : " " + translate(value)) + " · " + translate(detail),
-            Children =
-            [
-                D("checkring", D("checkcore")),
-                compact ? T(name,"rate strong") : null,
-                compact ? T(detail, "quiet grow") : D("stack grow",
-                    D("split", T(name,"strong"), value == null ? null : T(value, "selection")), T(detail,"quiet")),
-                selected && compact ? D("selectedtick") : null
-            ],
-            OnClick = _ => choose()
-        };
-        row.Attributes["aria-checked"] = selected ? "true" : "false";
+        var row = StudioNode.Button(
+            "choice" + (compact ? " compact" : "") + (selected ? " chosen" : ""),
+            choose,
+            D("checkring", D("checkcore")),
+            compact ? T(name, "rate strong") : null,
+            compact ? T(detail, "quiet grow") : D("stack grow",
+                D("split", T(name, "strong"), value == null ? null : T(value, "selection")), T(detail, "quiet")),
+            selected && compact ? D("selectedtick") : null);
+        row.Role = SemanticsRole.RadioButton;
+        row.AriaLabel = translate(name) + (value == null ? "" : " " + translate(value)) + " · " + translate(detail);
+        row.AriaChecked = selected;
         return row;
     }
 
-    static string Name(BufferPreset p) => p switch
+    private static string Name(BufferPreset p) => p switch
     {
-        BufferPreset.Auto => "自动", BufferPreset.Movies => "电影游戏",
-        BufferPreset.Normal => "普通", BufferPreset.Music => "听音乐", _ => "自定义"
+        BufferPreset.Auto => "自动",
+        BufferPreset.Movies => "电影游戏",
+        BufferPreset.Normal => "普通",
+        BufferPreset.Music => "听音乐",
+        _ => "自定义"
     };
 
-    public Node Quality(EncodingMode current, Action<EncodingMode> select)
+    public StudioNode Quality(EncodingMode current, Action<EncodingMode> select)
     {
         var list = D("choices quality");
-        list.Role = Role.Group;
+        list.Role = SemanticsRole.Group;
         list.AriaLabel = translate("音频质量");
         foreach (var mode in AudioQuality.Choices)
         {
@@ -76,16 +74,16 @@ public sealed class PlaybackPicker(Func<string, string> translate)
                 EncodingMode.Opus450 => "高码率音乐 · 需稳定网络",
                 _ => "无损 · 16 bit · 1536 kbps"
             };
-            list.Children.Add(Option(mode == EncodingMode.Pcm ? "PCM" : mode.Kbps() + " kbps",
-                desc, null, current == mode, () => select(mode), compact:true));
+            list.Add(Option(mode == EncodingMode.Pcm ? "PCM" : mode.Kbps() + " kbps",
+                desc, null, current == mode, () => select(mode), compact: true));
         }
         return list;
     }
 
-    public Node Modes(PlaybackBuffer current, Action<PlaybackBuffer> select, Action custom)
+    public StudioNode Modes(PlaybackBuffer current, Action<PlaybackBuffer> select, Action custom)
     {
         var list = D("choices");
-        list.Role = Role.Group;
+        list.Role = SemanticsRole.Group;
         list.AriaLabel = translate("播放缓冲");
         foreach (var item in PlaybackBuffer.Presets)
         {
@@ -102,22 +100,23 @@ public sealed class PlaybackPicker(Func<string, string> translate)
                 BufferPreset.Movies => translate("默认") + " · " + item.Ms + " ms",
                 _ => item.Ms + " ms"
             };
-            list.Children.Add(Option(Name(item.Preset), desc, label,
+            list.Add(Option(Name(item.Preset), desc, label,
                 item.Preset == current.Preset, () => select(item)));
         }
-        list.Children.Add(Option("自定义", "拖动滑条，每次调节 5 ms。",
+        list.Add(Option("自定义", "拖动滑条，每次调节 5 ms。",
             current.Custom ? current.Ms + " ms" : "5 – 200 ms", current.Custom, custom));
         return list;
     }
 
-    public Node Slider(int ms, Action<int> update) =>
-        D("col", T("缓冲越短，播放越及时。若网络抖动较大，可增加缓冲或使用自动模式。","quiet"),
-            T(ms + " ms","h1"),
-            new AwAUI.Controls.Slider
-            {
-                Minimum = 1, Maximum = PlaybackBuffer.Maximum / PlaybackBuffer.Step,
-                Value = ms / PlaybackBuffer.Step, ValueText = ms + " ms", SmallChange = 1,
-                ValueChanged = v => update(PlaybackBuffer.FromSlider(v).Ms)
-            },
-            D("split",T("5 ms","tiny"),T("200 ms","tiny")));
+    public StudioNode Slider(int ms, Action<int> update) =>
+        D("col", T("缓冲越短，播放越及时。若网络抖动较大，可增加缓冲或使用自动模式。", "quiet"),
+            T(ms + " ms", "h1"),
+            StudioControls.Slider(
+                minimum: 1,
+                maximum: PlaybackBuffer.Maximum / PlaybackBuffer.Step,
+                value: ms / (double)PlaybackBuffer.Step,
+                onChanged: v => update(PlaybackBuffer.FromSlider(v).Ms),
+                valueText: ms + " ms",
+                smallChange: 1),
+            D("split", T("5 ms", "tiny"), T("200 ms", "tiny")));
 }

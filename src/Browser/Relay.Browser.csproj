@@ -1,15 +1,21 @@
 <Project Sdk="Microsoft.NET.Sdk.WebAssembly">
   <PropertyGroup>
     <TargetFramework>net11.0-browser</TargetFramework>
+    <DefineConstants>$(DefineConstants);BROWSER</DefineConstants>
     <OutputType>Exe</OutputType>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <IsAotCompatible>false</IsAotCompatible>
     <RunAOTCompilation Condition="'$(Configuration)' == 'Release'">true</RunAOTCompilation>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="AwAUI.Browser.App" Version="$(AwVersion)" />
+    <PackageReference Include="WowUI.Browser" Version="$(WowVersion)" />
+    <PackageReference Include="WowUI.Rendering.Gpu" Version="$(WowVersion)" />
     <Content Include="../../LICENSE" Link="wwwroot/AudioRelaySharp-LICENSE.txt" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="../../licenses/AudioRelaySharp-legacy-MIT.txt" Link="wwwroot/AudioRelaySharp-legacy-MIT.txt" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="../../licenses/Noto-Latin-OFL.txt" Link="wwwroot/Noto-Latin-OFL.txt" CopyToPublishDirectory="PreserveNewest" />
+    <Compile Include="../UI/StudioPlatform.cs" Link="StudioPlatform.cs"/>
+    <Compile Include="../UI/StudioUi.cs" Link="StudioUi.cs"/>
+    <Compile Include="../UI/StudioControls.cs" Link="StudioControls.cs"/>
     <Compile Include="../UI/StudioStyle.cs" Link="StudioStyle.cs"/>
     <Compile Include="../UI/StudioTheme.cs" Link="StudioTheme.cs"/>
     <Compile Include="../UI/ThemePicker.cs" Link="ThemePicker.cs"/>

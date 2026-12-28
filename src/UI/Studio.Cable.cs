@@ -1,21 +1,17 @@
-using AwAUI;
-using AwAUI.UI;
-using A = AwA.Arc.ArcIcons;
-
 namespace Relay;
 
 public sealed partial class Studio
 {
-    CableStep? cableStep;
-    CableResult? cableResult;
+    private CableStep? cableStep;
+    private CableResult? cableResult;
 
-    Node? CableRecovery(string status)
+    private StudioNode? CableRecovery(string status)
     {
         if (host.Cable == null || cableStep != null || !status.Contains("0x8889000A", StringComparison.Ordinal) ||
             !devices.Any(d => d.Id == C.HostSink && CableRoute.IsStandard(d) && status.Contains(d.Name, StringComparison.Ordinal)) ||
             CableRoute.Find16(devices) is not { } target) return null;
 
-        return B("切换到 CABLE In 16 Ch", A.Check, () =>
+        return B("切换到 CABLE In 16 Ch", StudioIcons.Check, () =>
         {
             Prefs.Update(c => c with { HostSink = target.Id, PendingCable16 = false });
             Engine.Status = "";
@@ -23,23 +19,23 @@ public sealed partial class Studio
         }, "small");
     }
 
-    Node CableAction()
+    private StudioNode CableAction()
     {
         bool ordinary = devices.Any(d => d.Id == C.HostSink && CableRoute.IsStandard(d));
         bool alternative = ordinary && CableRoute.Find16(devices) != null;
         string label = cableStep != null ? "正在安装 VB-CABLE…" : alternative ? "切换到 CABLE In 16 Ch" : "配置 VB-CABLE 虚拟麦克风";
         return D("stack",
-            alternative ? T("普通 CABLE Input 连接出错时，请改用 16 声道端点。","quiet") : null,
-            B(label, A.ShieldCheck, () =>
+            alternative ? T("普通 CABLE Input 连接出错时，请改用 16 声道端点。", "quiet") : null,
+            B(label, StudioIcons.ShieldCheck, () =>
             {
                 cableResult = null;
                 popup = "cable";
             }));
     }
 
-    void InstallCable()
+    private void InstallCable()
     {
-        if (cableStep != null || host.Cable is not { } setup || Root?.Host?.Dispatcher is not { } dispatcher) return;
+        if (cableStep != null || host.Cable is not { } setup) return;
         cableStep = CableStep.Checking;
         cableResult = null;
         _ = Task.Run(async () =>
@@ -47,14 +43,14 @@ public sealed partial class Studio
             CableResult result;
             try
             {
-                result = await setup.InstallAsync(step => dispatcher.Post(() =>
+                result = await setup.InstallAsync(step => Platform.Post(() =>
                 {
                     cableStep = step;
                     Invalidate();
                 }));
             }
             catch (Exception e) { result = new(CableStatus.Failed, e.HResult); }
-            dispatcher.Post(() =>
+            Platform.Post(() =>
             {
                 cableStep = null;
                 cableResult = result;
@@ -65,7 +61,7 @@ public sealed partial class Studio
         });
     }
 
-    string CableMessage(CableResult result)
+    private string CableMessage(CableResult result)
     {
         string status = result.Status switch
         {
@@ -83,7 +79,7 @@ public sealed partial class Studio
         return L(status) + (result.Error is int code ? $"  ({code})" : "");
     }
 
-    Node CableSheet()
+    private StudioNode CableSheet()
     {
         if (cableStep is { } step)
         {
@@ -95,9 +91,11 @@ public sealed partial class Studio
                 _ => "正在检查音频设备…"
             };
             return Sheet("使用虚拟麦克风",
-                D("blank", motion.Canvas("radar", ctx => StudioArt.Radar(ctx.DrawingContext, ctx.ContentBox,
-                    motion.Reduced ? 0 : Environment.TickCount64 % 1600 / 1600f, motion.Theme, motion.Dark)),
-                    T(caption,"h3"), T("如有 Windows 安全提示，请确认后等待安装完成。","quiet")));
+                D("blank",
+                    motion.Canvas("radar", (w, h) => StudioArt.Radar(w, h,
+                        motion.Reduced ? 0f : Environment.TickCount64 % 1600 / 1600f, motion.Theme, motion.Dark)),
+                    T(caption, "h3"),
+                    T("如有 Windows 安全提示，请确认后等待安装完成。", "quiet")));
         }
 
         var target = CableRoute.Find16(devices);
@@ -112,21 +110,22 @@ public sealed partial class Studio
             "将「其他设备连接我」的接收设备设为 CABLE In 16 Ch。语音应用的麦克风请选择 CABLE Output。";
         bool download = !host.Cable!.Bundled;
         return Sheet("使用虚拟麦克风",
-            D("row",D("iconbox",I(ready ? A.Check : A.Volume2)),
-                T(ready ? "正在使用 CABLE In 16 Ch" : missing ? "VB-CABLE" : "手机麦克风 → 电脑","h3 grow")),
+            D("row",
+                D("iconbox", I(ready ? StudioIcons.Check : StudioIcons.Volume2)),
+                T(ready ? "正在使用 CABLE In 16 Ch" : missing ? "VB-CABLE" : "手机麦克风 → 电脑", "h3 grow")),
             T(detail),
-            target == null && !missing ? T("安装需要管理员授权，完成后可能需要重启 Windows。","quiet") : null,
+            target == null && !missing ? T("安装需要管理员授权，完成后可能需要重启 Windows。", "quiet") : null,
             !ready && cableResult is { Status: not (CableStatus.Ready or CableStatus.No16Channels or CableStatus.Pending) } error
                 ? T(CableMessage(error), "quiet") : null,
-            T("VB-CABLE 由 VB-Audio 提供，属于 Donationware，欢迎捐赠支持。专业或机构使用须遵守原厂许可。","tiny"),
-            B("许可与捐赠 · www.vb-cable.com",A.ExternalLink,()=>Run(async()=>
-                await Platform.Launcher.LaunchUriAsync(new Uri("https://www.vb-cable.com/")))),
-            ready ? B("完成", A.Check, CloseSheet, "main") :
-            target != null ? B("切换到 CABLE In 16 Ch", A.Check, () =>
+            T("VB-CABLE 由 VB-Audio 提供，属于 Donationware，欢迎捐赠支持。专业或机构使用须遵守原厂许可。", "tiny"),
+            B("许可与捐赠 · www.vb-cable.com", StudioIcons.ExternalLink, () => Run(async () =>
+                await Platform.LaunchUriAsync(new Uri("https://www.vb-cable.com/")))),
+            ready ? B("完成", StudioIcons.Check, CloseSheet, "main") :
+            target != null ? B("切换到 CABLE In 16 Ch", StudioIcons.Check, () =>
                 Update(c => c with { HostSink = target.Id, PendingCable16 = false }), "main") :
-            legacy && missing ? B("完成", A.Check, CloseSheet, "main") :
-            missing ? B("重新检测设备", A.RefreshCw, () => { cableResult = null; RefreshDevices(); }, "main") :
-            B(download ? "下载并安装 VB-CABLE" : "安装 VB-CABLE", A.Download, InstallCable, "main"),
-            C.PendingCable16 ? B("取消自动切换", A.X, () => Update(c => c with { PendingCable16 = false })) : null);
+            legacy && missing ? B("完成", StudioIcons.Check, CloseSheet, "main") :
+            missing ? B("重新检测设备", StudioIcons.RefreshCw, () => { cableResult = null; RefreshDevices(); }, "main") :
+            B(download ? "下载并安装 VB-CABLE" : "安装 VB-CABLE", StudioIcons.Download, InstallCable, "main"),
+            C.PendingCable16 ? B("取消自动切换", StudioIcons.X, () => Update(c => c with { PendingCable16 = false })) : null);
     }
 }

@@ -42,10 +42,10 @@
   </Target>
   <ItemGroup>
     <ProjectReference Include="../UI/Relay.UI.csproj"/>
-    <PackageReference Include="AwAUI.Desktop.App" Version="$(AwVersion)"/>
+    <PackageReference Include="WowUI.Desktop" Version="$(WowVersion)" />
+    <PackageReference Include="WowUI.Rendering.Gpu" Version="$(WowVersion)" />
     <EmbeddedResource Include="../../assets/relay-128.png" LogicalName="Relay.Window.png" Condition="'$(MacDesktop)' != 'true'"/>
-    <PackageReference Include="AwAUI.Rhi.Vulkan" Version="$(AwVersion)" Condition="'$(MacDesktop)' != 'true'"/>
-    <Compile Include="../Native/VulkanFirstRenderer.cs" Link="VulkanFirstRenderer.cs" Condition="'$(MacDesktop)' != 'true'"/>
+    <EmbeddedResource Include="../../assets/relay.ico" LogicalName="Relay.Window.ico" Condition="'$(Win32Desktop)' == 'true'"/>
     <Compile Remove="Windows/*.cs" Condition="'$(Win32Desktop)' != 'true'"/>
     <Compile Remove="Mac/*.cs" Condition="'$(MacDesktop)' != 'true'"/>
     <Compile Remove="Linux/*.cs" Condition="'$(Win32Desktop)' == 'true' or '$(MacDesktop)' == 'true'"/>

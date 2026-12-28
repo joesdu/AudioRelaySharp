@@ -10,7 +10,8 @@ permissions:
 
 jobs:
   compatible:
-    name: Compatible · .NET 10
+    name: Compatible · .NET 10 (not applicable on WowUI net11.0)
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
