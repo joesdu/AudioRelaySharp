@@ -22,7 +22,7 @@ public sealed class PlaybackPicker(Func<string, string> translate)
             Class = reason == null ? "selectfield" : "selectfield unavailable",
             Disabled = reason != null,
             AriaLabel = translate(title) + " · " + translate(value) + (reason == null ? "" : " · " + translate(reason)),
-            Children = [icon, T(title, "strong grow"), T(value,"selection"),
+            Children = [icon, T(title, "strong"), T(value, "selection grow"),
                 reason == null ? D("chevron") : null],
             OnClick = reason == null ? _ => open() : null
         };

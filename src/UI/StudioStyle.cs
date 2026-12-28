@@ -218,7 +218,8 @@ public static class StudioStyle
     .selectfield, .choice { padding: 10px 13px; border: 1px solid var(--line); background-color: var(--raised); }
     .selectfield { min-height: 44px; }
     .selectfield .icon { color: var(--muted); width: 16px; height: 16px; }
-    .selectfield .selection, .choice .selection { flex-shrink: 0; white-space: nowrap; }
+    .selectfield .selection { text-align: right; }
+    .choice .selection { flex-shrink: 0; white-space: nowrap; }
     .selection { color: var(--accent); font-weight: 600; font-size: 13px; }
     .chevron { width: 8px; height: 8px; border-top: 1.6px solid var(--muted); border-right: 1.6px solid var(--muted);
         transform: rotate(45deg); margin: 0 3px 0 1px; }
