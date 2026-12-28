@@ -183,6 +183,7 @@ public sealed class MainActivity : WowUiAndroidActivity
 
     private sealed class AndroidStudioPlatform(Activity activity, WowUIMobileSession session, MobilePlatformHost host) : IStudioPlatformServices
     {
+        private readonly Handler _mainHandler = new(Looper.MainLooper!);
         private Action? _frameCompleted;
         public void NotifyFrameCompleted() => _frameCompleted?.Invoke();
 
@@ -203,8 +204,8 @@ public sealed class MainActivity : WowUiAndroidActivity
             }
         }
 
-        public void Post(Action action) => session.Dispatcher.Post(action);
-        public void RequestFrame() => session.Pipeline.RequestFrame();
+        public void Post(Action action) => _mainHandler.Post(action);
+        public void RequestFrame() => session.RequestRender();
         public bool IsVisible => true;
         public bool PrefersReducedMotion => false;
         public float ViewportWidth => host.CurrentMetrics.LogicalWidth;

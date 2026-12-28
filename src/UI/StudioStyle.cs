@@ -616,7 +616,6 @@ public static class StudioStyle
         b.Rule(".mobile .swatch-art").Height(40f);
         b.Rule(".mobile .gallery").Gap(10f);
         b.Rule(".mobile .card.appearance.low").Padding(11f, 16f);
-        b.Rule(".android").Padding(new CssEdgeInsets(31f, 0f, 32f, 0f));
     }
 
     /// <summary>
