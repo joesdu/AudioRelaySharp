@@ -117,6 +117,20 @@ public sealed class ServiceTests
     }
 
     [TestMethod]
+    public void NarrowTerminalPreservesUnicodePathsAndShowsTheActiveEndOfInput()
+    {
+        const string path = "/模型/🎤/gtcrn.onnx";
+        var lines = Terminal.Wrap("Models\n" + path + "\n\nDone", 6);
+        CollectionAssert.AreEqual(new[] { "Models", "/模型/", "🎤/gtc", "rn.onn", "x", "", "Done" }, lines);
+        Assert.AreEqual(".onnx", Terminal.Tail(path, 5));
+        Assert.AreEqual("🎤", Terminal.Tail("abc🎤", 2));
+        Assert.AreEqual("", Terminal.Tail("abc🎤", 1));
+        Assert.AreEqual("idle", service.Snapshot().MicState);
+        engine.Voice.Mute(true);
+        Assert.AreEqual("muted", service.Snapshot().MicState);
+    }
+
+    [TestMethod]
     public async Task InvalidCommandsLeaveProfileAloneAndTerminalRemovesControlCharacters()
     {
         var original = engine.Profile.Read;

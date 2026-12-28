@@ -35,6 +35,8 @@ def check_files(names):
         p = PurePosixPath(name)
         require(not p.is_absolute() and ".." not in p.parts and "\\" not in name and ":" not in name,
                 f"Unexpected path {name}")
+        require(not p.name.lower().endswith((".onnx", "_onnx.tar.gz", ".part")),
+                f"Unexpected optional model or partial download {name}")
         require(p.suffix.lower() not in {".keystore", ".jks", ".pfx", ".cng", ".p12", ".key", ".pem", ".pdb", ".dbg"}
                 and p.name not in {"settings.json", "instance.lock", ".env"}, f"Private or debug file {name}")
 

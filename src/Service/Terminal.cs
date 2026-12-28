@@ -65,6 +65,8 @@ public static class Terminal
         {
             if (!interactive)
             {
+                if (!Console.IsOutputRedirected && !Console.IsInputRedirected)
+                    Console.WriteLine("AudioRelaySharp • Line mode. Enter a command, help or q.");
                 while (!token.IsCancellationRequested && await Console.In.ReadLineAsync(token) is { } line)
                 {
                     if (line.Trim() is "q" or "quit") break;
@@ -82,18 +84,30 @@ public static class Terminal
             bool editing = false;
             ServiceStatus? state = null;
             long refresh = 0;
+            bool redraw = true;
             while (!token.IsCancellationRequested)
             {
                 if (Environment.TickCount64 >= refresh)
                 {
                     state = owner?.Snapshot() ?? (await Send(["status"])).State ?? throw new IOException("Service unavailable.");
                     selected = Math.Clamp(selected, 0, Math.Max(0, state.Links.Length - 1));
-                    Draw(state, selected, editing ? command.ToString() : null, details, scroll);
                     refresh = Environment.TickCount64 + (state.Links.Length > 0 ? 250 : 750);
+                    redraw = true;
                 }
-                if (!Console.KeyAvailable) { await Task.Delay(35, token).ConfigureAwait(false); continue; }
+                // Poll on a separate clock so pasting a path doesn't trigger
+                // a control-pipe round trip and repaint for every character.
+                if (!Console.KeyAvailable)
+                {
+                    if (redraw && state != null)
+                    {
+                        scroll = Draw(state, selected, editing ? command.ToString() : null, details, scroll);
+                        redraw = false;
+                    }
+                    await Task.Delay(30, token).ConfigureAwait(false);
+                    continue;
+                }
                 var key = Console.ReadKey(intercept: true);
-                refresh = 0;
+                redraw = true;
                 string[]? args = null;
                 if (editing)
                 {
@@ -109,7 +123,12 @@ public static class Terminal
                     }
                     else if (key.Key == ConsoleKey.Backspace)
                     {
-                        if (command.Length != 0) command.Length--;
+                        if (command.Length != 0)
+                        {
+                            int end = command.Length - 1;
+                            if (end > 0 && char.IsSurrogatePair(command[end - 1], command[end])) end--;
+                            command.Length = end;
+                        }
                     }
                     else if (!char.IsControl(key.KeyChar) && command.Length < 4096) command.Append(key.KeyChar);
                 }
@@ -147,6 +166,7 @@ public static class Terminal
                 if (state != null && args[0] is "test-mic" or "models" or "update" or "cable")
                     Draw(state, selected, null, "Working…", 0);
                 var reply = await Send(args);
+                refresh = 0;
                 if (args is ["shutdown"] && reply.Ok) return 0;
                 if (!reply.Ok || args[0] is not ("gain" or "mic" or "host" or "pause" or "disconnect"))
                     details = reply.Text.Length == 0 ? "No results" : reply.Text;
@@ -158,7 +178,43 @@ public static class Terminal
         return 0;
     }
 
-    static void Draw(ServiceStatus s, int selected, string? command, string? details, int scroll)
+    static int Cells(Rune c) => c.Value >= 0x2e80 ? 2 : 1;
+
+    internal static string Tail(string input, int columns)
+    {
+        int start = input.Length;
+        while (start > 0)
+        {
+            Rune.DecodeLastFromUtf16(input.AsSpan(0, start), out var c, out int length);
+            if ((columns -= Cells(c)) < 0) break;
+            start -= length;
+        }
+        return input[start..];
+    }
+
+    // Keep long device IDs, model paths and update URLs reachable on narrow screens.
+    internal static List<string> Wrap(string value, int columns)
+    {
+        string text = Plain(value);
+        List<string> lines = [];
+        int start = 0, offset = 0, used = 0;
+        foreach (var c in text.EnumerateRunes())
+        {
+            bool newline = c.Value == '\n';
+            if (newline || used + Cells(c) > columns && used != 0)
+            {
+                lines.Add(text[start..offset]);
+                start = newline ? offset + 1 : offset;
+                used = 0;
+            }
+            if (!newline) used += Cells(c);
+            offset += c.Utf16SequenceLength;
+        }
+        lines.Add(text[start..]);
+        return lines;
+    }
+
+    static int Draw(ServiceStatus s, int selected, string? command, string? details, int scroll)
     {
         int width = Math.Clamp(Console.WindowWidth - 1, 20, 200);
         int height = Math.Clamp(Console.WindowHeight, 6, 160);
@@ -171,7 +227,7 @@ public static class Terminal
             int remaining = width;
             foreach (var ch in Plain(text).EnumerateRunes())
             {
-                int size = ch.Value >= 0x2e80 ? 2 : 1;
+                int size = Cells(ch);
                 if (remaining < size) break;
                 if (ch.Value != '\n') screen.Append(ch);
                 remaining -= size;
@@ -181,13 +237,13 @@ public static class Terminal
         }
 
         Line($"  ▂▅▇▃  AudioRelaySharp   /   {s.Name}", "1;36");
-        Line($"  HOST {(s.Hosting ? s.Port : "off")}   WEB {(s.Web ? "on" : "off")}   MIC {(s.MicMuted ? "muted" : "open")}    {(s.Paused ? "PAUSED" : s.Voice.Preset)}", s.MicMuted ? "33" : "32");
+        Line($"  HOST {(s.Hosting ? s.Port : "off")}   WEB {(s.Web ? "on" : "off")}   MIC {s.MicState}{(s.PushToTalk ? " · PTT" : "")}    {(s.Paused ? "PAUSED" : s.Voice.Preset)}", s.MicMuted ? "33" : "32");
         Line(new string('─', width), "90");
         if (details != null)
         {
-            var lines = details.Split('\n');
-            foreach (var line in lines.Skip(Math.Min(scroll, Math.Max(0, lines.Length - height + 4))).Take(height - 4))
-                Line("  " + line);
+            var lines = Wrap(details, width - 2);
+            scroll = Math.Clamp(scroll, 0, Math.Max(0, lines.Count - height + 4));
+            for (int i = scroll; i < lines.Count && row < height - 1; i++) Line("  " + lines[i]);
         }
         else
         {
@@ -199,14 +255,17 @@ public static class Terminal
                 var l = s.Links[i];
                 string bar = new string('▰', Math.Clamp(l.Level / 8, 0, 12)).PadRight(12, '·');
                 Line($" {(selected == i ? '›' : ' ')} {l.Name}   {l.Key}   {l.Phase}", selected == i ? "1;36" : "37");
-                Line($"   {bar} {l.Volume}%  {l.Bitrate} kbps  RTT {l.LatencyMs}ms  buffer {l.BufferMs}ms  FEC {l.Repaired}  lost {l.Missing}");
+                if (l.RoutingRequested) Line($"   Sidetone reported · :scene {l.Key} headset preview", "1;33");
+                else Line($"   {bar} {l.Volume}%  {l.Bitrate} kbps  RTT {l.LatencyMs}ms  buffer {l.BufferMs}ms  FEC {l.Repaired}  lost {l.Missing}");
             }
             foreach (var p in s.Nearby.Take(Math.Max(0, height - row - 2))) Line($"   ◇  {p.Device.Name}    {p.Device.Key}", "90");
         }
         while (row < height - 1) Line("");
-        if (command != null) Line(" :" + command + "▏", "1;36");
-        else Line(details == null ? " : command   ? help   M mic   P pause   H host   R scan   ← → volume   X drop   Q quit" :
-            " ↑ ↓ scroll   any other key to return", "7");
+        if (command != null) Line(" :" + Tail(command, width - 3) + "▏", "1;36");
+        else if (details != null) Line(" ↑ ↓ scroll   any other key to return", "7");
+        else Line(width < 85 ? " :cmd  ?help  Q quit  M mic  P pause  H host  R scan" :
+            " : command   ? help   M mic   P pause   H host   R scan   ← → volume   X drop   Q quit", "7");
         Console.Write(screen);
+        return scroll;
     }
 }

@@ -42,10 +42,12 @@ public sealed record ServiceStatus(string Name, string Fingerprint, int Port, bo
                     Lan.Addresses().Select(ip => $"https://{ip}:{Config.WebPort}/").ToArray() : []);
     }
 
+    internal string MicState => MicMuted ? "muted" : Links.Any(l => l.Connected && l.Voice) ? "live" : "idle";
+
     public string Describe()
     {
         var b = new StringBuilder();
-        b.AppendLine($"{Name}  •  host {(Hosting ? $"on :{Port}" : "off")}  •  web {(Web ? "on" : "off")}  •  mic {(MicMuted ? "muted" : "open")}{(Paused ? "  •  paused" : "")}");
+        b.AppendLine($"{Name}  •  host {(Hosting ? $"on :{Port}" : "off")}  •  web {(Web ? "on" : "off")}  •  mic {MicState}{(Paused ? "  •  paused" : "")}");
         b.AppendLine($"Host   {Host.Source} → peer → {Host.Sink}");
         b.AppendLine($"Client {Client.Source} → peer → {Client.Sink}");
         b.AppendLine($"{Transport}  •  {Client.Codec.Label()}  •  uplink {Client.Uplink?.Label() ?? "same"}  •  buffer {(Client.BufferMs == 0 ? "auto" : $"{Client.BufferMs} ms")}  •  FEC {Repair}");

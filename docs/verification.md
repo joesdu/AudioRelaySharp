@@ -4,7 +4,9 @@
 
 ### Integration checks
 
-- Release builds of the .NET 11 and .NET 10 Compatible test suites ran with `TestMacInterop=true`, plus the browser audio and preference tests. The desktop smoke test ran both Linux x64 NativeAOT editions in isolated PipeWire sessions. Each paired two processes, controlled the session from a second terminal and passed duplex Opus 256/32 kbps audio. No physical sound card was needed.
+- Release builds of .NET 11 and .NET 10 Compatible each passed 162 tests with `TestMacInterop=true`. The browser suite passed all 19 audio and preference tests. The desktop smoke test ran both Linux x64 NativeAOT editions in isolated PipeWire sessions. Each paired two processes, controlled the session from a second terminal and passed duplex Opus 256/32 kbps audio. No physical sound card was needed.
+- A fresh Windows 7 SP1 x64 guest used a Penryn CPU profile and an isolated Intel HDA endpoint. The [rehearsal installer](https://github.com/mysteriousmy/AudioRelaySharp/actions/runs/52363124116) installed the Compatible edition, and the installed EXE matched the ZIP byte for byte. WASAPI loopback returned 998 audible blocks out of 999. The local service started, changed codecs, imported all three optional models offline, played processed mic tests with GTCRN and DeepFilterNet 3, opened Studio, reflected a model change back to the CLI, shut down and uninstalled. No VB-CABLE driver was installed in this test.
+- A 56-column pseudo-terminal checked mic mute, wrapped model URLs, long command entry and exit from the interactive dashboard. The redirected line interface is covered by [service.py](../tests/Linux/service.py).
 - Separate 0.3.5 and 0.6.0 engines exchanged Opus 128 over UDP and TCP, with each taking a turn as host. Duplex connections fell back to one quality and did not negotiate repair. Chromium used a synthetic microphone to run 128/10 kbps over WebRTC and 10/256, PCM/32 and 64/PCM over WSS. A simulated release with English and Chinese notes tested the update dialog, package selection and scrolling on narrow windows.
 - The Android x86_64 emulator tested TCP via ADB reverse, duplex 128/32, mic mute, permission prompts, the notification, Quick Settings tile, floating control, recording and playback, a host-confirmed sidetone fix, model download and offline import. This checks software paths. Physical headsets, actual mobile power consumption, acoustic quality, Windows audio drivers and macOS device permissions need real hardware validation.
 
@@ -20,9 +22,11 @@
 
 The comparison at 10 ms holds the playback budget fixed. The 25 ms case allows a wider repair group. More redundancy consumes bandwidth, and more buffering adds latency. Neither is a guarantee on actual Wi-Fi. The steady-state test also checks managed allocations.
 
+A separate local exercise injected the same drop positions into each receive path after UDP delivery in a disposable test build. Two real engines used Opus 128 and 32 kbps over loopback. Of 56 losses in each direction, the 10 ms test recovered 26 on each side. With 25 ms, the two sides recovered 45 and 49. The three runs reported zero codec errors. Timing varies with scheduling. The release build contains no drop injector.
+
 ### Model validation and CPU cost
 
-The [optional reference check](build.md#服务终端与降噪测试) ran 32 deterministic steps per model against ONNX Runtime. Maximum absolute differences were 1.854 × 10⁻⁵ for GTCRN, 7.451 × 10⁻⁷ for DeepFilterNet 3 and 1.192 × 10⁻⁶ for DeepFilterNet 2. These are network-output checks, not perceptual quality scores.
+The [optional reference check](build.md#服务终端与降噪测试) ran 32 deterministic steps per model against ONNX Runtime. Maximum absolute differences were 1.854 × 10⁻⁵ for GTCRN, 7.451 × 10⁻⁷ for DeepFilterNet 3 and 1.192 × 10⁻⁶ for DeepFilterNet 2. A separately published Linux x64 NativeAOT test executable stayed below 0.00002 absolute error for all three models. These checks measure numerical agreement only.
 
 BenchmarkDotNet 0.15.8 on Linux x64, Intel Core Ultra 7 270K Plus. A warmed operation copied a 5 ms block of noisy synthetic speech at 48 kHz, ran the specified voice processing, then encoded and decoded it using native Opus at 32 kbps. Weights and workspaces were loaded before measurement. No managed allocation was measured per operation. Times below are means.
 

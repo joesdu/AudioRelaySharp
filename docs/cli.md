@@ -52,9 +52,9 @@ To initiate a connection on a second computer, use `AudioRelaySharp connect 192.
 
 ## Terminal controls · 终端面板
 
-`tui` attaches to an existing service or starts one if necessary. A terminal that owns the service also ends it when you quit unless you opened the GUI. To keep the service alive independently, start `serve` first. An instance launched without a Linux display can be controlled from the terminal. To use `gui`, start the owner within a graphical session.
+`tui` attaches to an existing service or starts one if necessary. A terminal that owns the service also ends it when you quit unless you opened the GUI. Older consoles without ANSI display support accept commands one line at a time. To keep the service alive independently, start `serve` first. An instance launched without a Linux display can be controlled from the terminal. To use `gui`, start the owner within a graphical session.
 
-`tui` 优先连接正在运行的服务，否则自己启动。要让服务在退出面板后继续工作，先单独运行 `serve`。在有图形环境的会话中，可用 `gui` 打开服务窗口。若服务从没有显示环境的 Linux 会话启动，请用终端控制，或退出后在图形会话里重新启动。
+`tui` 优先连接正在运行的服务，否则自己启动。不支持 ANSI 显示的旧控制台可以逐行输入命令。要让服务在退出面板后继续工作，先单独运行 `serve`。在有图形环境的会话中，可用 `gui` 打开服务窗口。若服务从没有显示环境的 Linux 会话启动，请用终端控制，或退出后在图形会话里重新启动。
 
 | Key / 按键 | Action / 操作 |
 | --- | --- |
