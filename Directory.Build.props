@@ -8,13 +8,16 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IsAotCompatible>true</IsAotCompatible>
     <RootNamespace>Relay</RootNamespace>
-    <Version>0.3.4</Version>
-    <AwVersion>0.3.21</AwVersion>
+    <Version>0.3.5</Version>
+    <AwVersion>0.3.28</AwVersion>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>
   </PropertyGroup>
   <PropertyGroup Condition="'$(ArsCompatible)' == 'true'">
     <!-- Keep NuGet assets and NativeAOT objects separate from the .NET 11 build. -->
     <ArtifactsPath>$(MSBuildThisFileDirectory)artifacts/compatible</ArtifactsPath>
+    <!-- AwAUI.UI 0.3.28 bundles a Roslyn 5.12 generator. The .NET 10 SDK ships
+         Roslyn 5.9. Studio has no component props and uses the base defaults. -->
+    <AwAUIEnableGenerators>false</AwAUIEnableGenerators>
   </PropertyGroup>
 </Project>

@@ -328,6 +328,7 @@ public static class StudioStyle
         transition: background-color 300ms ease-out, border-color 270ms ease-out, color 240ms ease-out;
     }
     .app.still, .app.still * { animation: none !important; transition: none !important; }
+    .app.still .stage, .app.still .sheet, .app.still .sheetbody { overscroll-behavior: none; }
     @media (prefers-reduced-motion: reduce) {
         .app, .app * { animation: none !important; transition: none !important; }
     }

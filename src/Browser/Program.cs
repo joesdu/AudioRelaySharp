@@ -39,7 +39,7 @@ internal static partial class WebAudio
     [JSImport("mute","audio")] public static partial void Mute(bool muted);
 }
 
-public sealed class WebPlayer : Component
+public sealed partial class WebPlayer : Component
 {
     protected override string? GlobalStyleSheet => StudioStyle.Css;
     Timer? timer;
