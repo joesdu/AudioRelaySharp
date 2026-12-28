@@ -178,7 +178,7 @@ jobs:
           java-version: '21'
       - name: Build the dual-ABI APK without release credentials
         run: |
-          dotnet workload install android --skip-manifest-update
+          dotnet workload install android --version 11.0.100.1
           manager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           if [[ ! -x "$manager" ]]; then
             manager=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | sort -V | tail -1)

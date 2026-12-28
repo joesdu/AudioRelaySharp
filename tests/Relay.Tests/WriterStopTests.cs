@@ -6,10 +6,12 @@ namespace RelayTests;
 [TestClass]
 public sealed class WriterStopTests
 {
-    sealed class Duplex(bool blocked = false) : MemoryStream
+    sealed class Duplex(bool blocked = false, bool stalled = false) : MemoryStream
     {
         public readonly TaskCompletionSource FirstWrite = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource PeerGone = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource Resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource Help = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Sends;
         public short LastType;
 
@@ -23,6 +25,8 @@ public sealed class WriterStopTests
             Interlocked.Increment(ref Sends);
             LastType = System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(bytes.Span);
             FirstWrite.TrySetResult();
+            if (stalled && Sends == 1) await Resume.Task.WaitAsync(token);
+            if (LastType == -6) Help.TrySetResult();
             if (blocked) await Task.Delay(Timeout.Infinite, token);
         }
     }
@@ -55,6 +59,25 @@ public sealed class WriterStopTests
             socket.PeerGone.SetResult();
             await Assert.ThrowsAsync<EndOfStreamException>(() => loop.WaitAsync(TimeSpan.FromSeconds(2)));
         }
+    }
+
+    [TestMethod]
+    public async Task AudioOverflowCannotDropAOneTimeRoutingRequest()
+    {
+        var link = new Link("id", "peer", false) { CanAskForRouting = true };
+        using var socket = new Duplex(stalled: true);
+        var control = new Control(link, socket, null);
+        var loop = control.Run();
+        await socket.FirstWrite.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        link.AskForRouting = true;
+        var payload = new byte[80];
+        for (int i = 0; i < 400; i++) control.Send(payload);
+        Assert.IsTrue(link.Stats.Stale >= 392);
+        socket.Resume.SetResult();
+        await socket.Help.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.IsFalse(link.AskForRouting);
+        link.Disconnect();
+        await loop.WaitAsync(TimeSpan.FromSeconds(2));
     }
 
     [TestMethod]

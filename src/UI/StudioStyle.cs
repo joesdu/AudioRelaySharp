@@ -160,6 +160,9 @@ public static class StudioStyle
     .hero .tag { color: var(--signal); }
     .hero .quiet { color: var(--hero-sub); }
     .hero .h1 { color: #f7faff; }
+    .band { width: 54px; }
+    .bandvalue { width: 50px; font-size: 13px; text-align: right; }
+    .tools .btn { height: 38px; }
     .hero .heroaction { margin-top: 5px; }
     .hero .btn.main { color: #0a1420; background-color: var(--signal); border-color: var(--signal); }
     .hero .btn.main:hover { opacity: .86; }

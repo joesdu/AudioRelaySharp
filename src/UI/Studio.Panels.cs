@@ -42,6 +42,18 @@ public sealed partial class Studio
         card.Children.Add(D("split wrap",
             T(link.Browser ? "浏览器发起连接，由网页选择音质。" : link.Incoming ? "音质由对方选择" : "音质由本机选择", "quiet"),
             !link.Browser && C.Routes.ContainsKey(link.Identity) ? T("独立路由", "bright") : null));
+        if (link.RoutingRequested)
+            card.Children.Add(D("split wrap notice", T("对方听到了自己的声音，请检查防耳返路由。", "grow"),
+                B("查看路由", A.Zap, () => OpenScene(true, link), "small main"),
+                B("", A.X, () => link.RoutingRequested = false, "square ghost")));
+        if (m.MicSource || m.MicSink || r.Send && r.Receive)
+            card.Children.Add(D("row wrap",
+                m.MicSource || m.MicSink ? MicButton() : null,
+                m.MicSource || m.MicSink ? B("麦克风", A.Mic, OpenVoice, "small") : null,
+                r.Send && r.Receive && !(OperatingSystem.IsAndroid() && link.Incoming)
+                    ? B("防耳返", A.Zap, () => OpenScene(link.Incoming, link), "small secondary") : null));
+        if (r.Send && r.Receive && AudioScenarios.FeedbackRisk(r, devices))
+            card.Children.Add(T("发送与接收可能共用设备，点「防耳返」分开两路声音。", "danger"));
         if (r.Receive && m.RemoteGain != 100)
             card.Children.Add(Metric(() => m.RemoteGain,
                 v => (C.English ? "Remote level · " : "远端音量 · ") + v + "%", "quiet"));
@@ -49,7 +61,8 @@ public sealed partial class Studio
         if (r.Receive) card.Children.Add(Mix(false, r.Sink, m));
         Node Stat(string title, Node value) => D("stack", T(title,"tiny"), value);
         card.Children.Add(D("split wrap",
-            Stat("传输格式", T($"{r.Codec.Label()} · {r.Codec.PacketMs()} ms","strong")),
+            r.Codec == r.Transmit ? Stat("传输格式", T($"{r.Codec.Label()} · {r.Codec.PacketMs()} ms","strong")) :
+                Stat("发送 / 接收", T($"{r.Transmit.Label()} / {r.Codec.Label()}", "strong")),
             Stat("控制往返", Metric(() => m.Rtt, static v => v + " ms")),
             Stat("收发合计", Metric(() => m.Bitrate, static v => v + " kbps")),
             r.Receive ? Stat("排队", Metric(() => m.Queue.QueuedMs, static v => v + " ms")) : null,
@@ -87,6 +100,7 @@ public sealed partial class Studio
     void Routing(Div body)
     {
         body.Children.Add(D("split",T("音频路由","h1"), B("刷新设备",A.RefreshCw,RefreshDevices)));
+        body.Children.Add(Shortcuts());
         var config = C;
         var local = D("card",D("row",D("iconbox",I(A.Upload)),T("其他设备连接我","h2")),
             DeviceField("发送给对方", true,config.HostSource, id => Update(c => c with { HostSource = id }),
@@ -142,7 +156,8 @@ public sealed partial class Studio
             D("split", D("stack grow",T("连接地址","quiet"),T(LocalAddress,"strong")),B("复制",A.Copy,() => Copy(LocalAddress),"small")),
             ips.Length > 1 ? B("切换网络接口",A.ArrowDownUp,() => ipIndex = (ipIndex + 1) % ips.Length) : null,
             D("row",I(A.Fingerprint),T(L("证书指纹  ") + Prefs.Id[..16],"quiet")),Line(),
-            OperatingSystem.IsMacOS() ? MacHelp() : B("USB 共享网络指南",A.Link,() => popup = "usb"),
+            OperatingSystem.IsMacOS() ? MacHelp() : null,
+            B("USB 连接", A.Link, () => popup = "usb"),
             host.Web != null ? B("浏览器连接",A.Globe,() => popup = "web") : null);
         var options = D("card",T("连接与偏好","h2"),
             ShortSettings ? language : null,
@@ -179,7 +194,7 @@ public sealed partial class Studio
     void Copy(string address) => Run(async () => Toast(await Platform.Clipboard.SetTextAsync(address) ? "已复制到剪贴板" : "剪贴板不可用"));
     Node Sheet(string title, params Node?[] content)
     {
-        bool back = popup == "buffer" || (popup is "quality" or "modes" && pickerParent.Length > 0);
+        bool back = popup is "buffer" or "models" or "trial" or "equalizer" || (popup is "quality" or "modes" or "uplink" && pickerParent.Length > 0);
         var dismiss = B("",back ? A.ArrowLeft : A.X, CloseSheet,"square ghost");
         dismiss.AriaLabel = L(back ? "返回" : "关闭窗口");
         var items = D("sheetbody");
@@ -234,6 +249,13 @@ public sealed partial class Studio
                 Metric(() => chartLimit, static v => v + " ms", "tiny")),
             chart,T("曲线展示最近约 19 秒。往返时间不包含设备和音频缓冲延迟。","quiet"),
             Detail("编解码器", Metric(() => m.CodecBackend, static v => v.Length == 0 ? "—" : v)),
+            m.RepairNegotiated ? D("detail",
+                link.Route?.Send == true ? Detail("丢包修复", Metric(() => (m.RepairGroup, m.Congested, m.Interleaved),
+                    v => v.Congested ? L("拥塞退让") : v.RepairGroup == 0 ? L("待命") :
+                        $"1 / {v.RepairGroup}" + (v.Interleaved ? " · " + L("交错") : ""))) : null,
+                link.Route?.Send == true ? Detail("发送修复包", Metric(() => m.ParitySent, static v => v.ToString())) : null,
+                receiving ? Detail("网络丢包 / 已修复", Metric(() => (m.WireLoss, m.Queue.Recovered),
+                    static v => $"{v.WireLoss} / {v.Recovered}")) : null) : null,
             receiving ? PlaybackDetails() : null,
             Detail("设备跳帧 / 传输错误", Metric(() => (m.DeviceSkips, m.Errors), static v => $"{v.DeviceSkips} / {v.Errors}")),
             !web && link.Route?.Send == true ? D("col",
@@ -261,13 +283,15 @@ public sealed partial class Studio
         }),"main");
         start.Disabled = !active.Send && !active.Receive;
         return Sheet(L("连接 ") + t.Name,T(t.Key,"quiet"),
+            ConnectScenes(r, canSend, canReceive),
             DeviceField("发送给对方",true,r.Source,id=>connecting=r with {Source=id},
                 canSend ? null : "对方未开启接收。"),
             DeviceField("接收音频到",false,r.Sink,id=>connecting=r with {Sink=id},
                 canReceive ? null : "对方未开启发送。"),
             QualityField(r.Codec, start.Disabled ? "请选择至少一个音频方向" : null),
+            active.Send && active.Receive ? UplinkField(r.Uplink) : null,
             BufferField(new(r.BufferMs, r.CustomBuffer), active.Receive ? null : "仅在本机接收音频时生效。"),
-            T("本机发起连接，音质用于双向传输。这里的更改将保存为独立路由。","quiet"),
+            T("本机决定音质。这里的更改将保存为独立路由。","quiet"),
             T("首次连接需要双方确认。开启双向传输时建议使用耳机，防止回声。","quiet"),
             start);
     }
@@ -296,6 +320,7 @@ public sealed partial class Studio
                 canReceive ? null : "此连接未开放接收方向。"),
             QualityField(link.Incoming ? link.Route!.Codec : r.Codec,
                 link.Incoming ? "编码由发起连接的一端决定。" : null),
+            !link.Incoming && canSend && canReceive && r.Send && r.Receive ? UplinkField(r.Uplink) : null,
             BufferField(new(r.BufferMs, r.CustomBuffer),
                 canReceive && r.Receive ? null : "仅在本机接收音频时生效。"),
             T(save.Disabled ? "请保留至少一个方向" : "此设备优先使用独立设置。缓冲立即应用，设备和音质在重连后生效。","quiet"),
@@ -369,7 +394,7 @@ public sealed partial class Studio
     Node UsbSheet() => Sheet("通过 USB 连接",T("1   使用数据线连接手机和电脑。"),
         T("2   在 Android 网络设置中开启 USB 网络共享，等待电脑获得 IP 地址。"),
         T("3   在发送端开启共享，另一端刷新附近设备，或输入 USB 网卡的 IPv4 地址。"),
-        T("音频通过 USB 网络传输，不需要 USB 调试。开启共享可能同时使用移动数据。","quiet"));
+        T("音频通过 USB 网络传输，不需要 USB 调试。开启共享可能同时使用移动数据。","quiet"), UsbTools());
     Node ForgetSheet() => Sheet("清除全部配对？",T("会断开当前连接，并删除已保存的设备、授权和独立路由。"),
         B("清除并断开",A.Trash2,() =>
         {

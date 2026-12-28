@@ -26,7 +26,10 @@ internal partial class BrowserJson : JsonSerializerContext;
 
 internal static partial class WebAudio
 {
-    [JSImport("connect","audio")] public static partial void Connect(string mode, int kbps);
+    [JSImport("connect","audio")] public static partial void Connect(string mode, int kbps, int uplink);
+    [JSImport("uplink","audio")] public static partial int Uplink();
+    [JSImport("setUplink","audio")] public static partial void SetUplink(int kbps);
+    [JSImport("requestRouting","audio")] public static partial void RequestRouting();
     [JSImport("stop","audio")] public static partial void Stop();
     [JSImport("state","audio")] public static partial string State();
     [JSImport("peak","audio")] public static partial double Peak();
@@ -53,6 +56,8 @@ public sealed partial class WebPlayer : Component
     PlaybackPicker? picker;
     PlaybackBuffer buffer;
     EncodingMode quality = AudioQuality.Default;
+    EncodingMode? uplink;
+    bool asked;
     int bufferDraft;
     int columns, errorView;
     int PaletteColumns => ThemePicker.Columns(Root?.ViewportSize.Width ?? 0);
@@ -73,7 +78,12 @@ public sealed partial class WebPlayer : Component
         {
             if (!WebAppearance.SaveUpdates(JsonSerializer.Serialize(updated, BrowserJson.Default.UpdateSettings)))
                 throw new IOException();
-        }, L, Invalidate, Platform, Root?.Host?.Dispatcher);
+        }, L, Invalidate, Platform, Root?.Host?.Dispatcher, automatic =>
+        {
+            if (popup != "" || automatic && status != "idle") return;
+            popup = "updates";
+            Invalidate();
+        });
         theme = StudioTheme.Find(WebAppearance.Theme());
         dark = WebAppearance.Dark();
         reduceMotion = WebAppearance.Reduced();
@@ -81,6 +91,7 @@ public sealed partial class WebPlayer : Component
         WebAppearance.Tint(theme.Background(dark).Hex);
         buffer = new(WebAudio.Buffer(), WebAudio.IsCustom());
         AudioQuality.TryFromKbps(WebAudio.Quality(), out quality);
+        if (AudioQuality.TryFromKbps(WebAudio.Uplink(), out var up)) uplink = up;
         Invalidate();
         timer = new Timer(_ =>
         {
@@ -152,13 +163,22 @@ public sealed partial class WebPlayer : Component
         WebAudio.SetQuality(quality.Kbps());
         Back();
     }
+    void SelectUplink(EncodingMode? selected)
+    {
+        uplink = selected;
+        WebAudio.SetUplink(selected?.Kbps() ?? 0);
+        Back();
+    }
     Node Options()
     {
         bool custom = popup == "buffer";
-        var title = popup switch { "quality" => "音频质量", "buffer" => "自定义播放缓冲", _ => "播放缓冲" };
+        var title = popup switch { "uplink" => "双向发送音质", "quality" => "音频质量", "buffer" => "自定义播放缓冲", _ => "播放缓冲" };
         var items = popup == "quality" ? D("sheetbody",
-            T("Opus 为目标码率。发起连接的一端选择音质，双向共用。","quiet"),
+            T("发起连接的一端选择音质。双向传输时可单独设置发送音质。","quiet"),
             Picker.Quality(quality, SelectQuality))
+            : popup == "uplink" ? D("sheetbody",
+            Picker.Option("跟随接收", "两端使用相同的音质", null, uplink == null, () => SelectUplink(null)),
+            Picker.Quality(uplink, mode => SelectUplink(mode)))
             : custom ? D("sheetbody",
             Picker.Slider(bufferDraft, ms => { bufferDraft = ms; Invalidate(); }),
             B("应用缓冲", "btn main", () => Apply(new(bufferDraft, true))))
@@ -204,11 +224,15 @@ public sealed partial class WebPlayer : Component
             mode!=1 ? Picker.Field("播放缓冲", Picker.Summary(buffer), () => { popup="modes"; Invalidate(); }) : null,
             Picker.Field("音频质量", quality.Label(), () => { popup="quality"; Invalidate(); },
                 busy ? "断开连接后可切换音质。" : null),
+            mode == 2 ? Picker.Field("双向发送音质", uplink?.Label() ?? "跟随接收",
+                () => { popup="uplink"; Invalidate(); }, busy ? "断开连接后可切换音质。" : null, showHint: false) : null,
+            live && mode == 2 ? asked ? T("已提醒电脑端，请在那里确认路由。", "quiet") :
+                B("请电脑端检查防耳返", "btn secondary", () => { WebAudio.RequestRouting(); asked = true; }) : null,
             live&&mode!=0?B(muted?"恢复麦克风":"静音麦克风","btn",()=>{muted=!muted;WebAudio.Mute(muted);}):null,
             B(busy?"断开连接":"开始连接",busy?"btn stop":"btn main",()=>
             {
                 if (busy) {WebAudio.Stop();status="idle";}
-                else {status="working"; muted=false;WebAudio.Connect(new[]{"listen","mic","duplex"}[mode],quality.Kbps());}
+                else {status="working"; muted=false; asked=false; WebAudio.Connect(new[]{"listen","mic","duplex"}[mode],quality.Kbps(), uplink?.Kbps() ?? 0);}
             }));
         var body = D("body", busy ? null : updates?.Announcement(true),
             D("hero",T("WEB PLAYER   /   浏览器","tag"),T(title,"h1"),T(sub,"quiet"),
@@ -236,7 +260,7 @@ public sealed partial class WebPlayer : Component
             stage.Attributes["inert"] = "";
         }
         var app = D("app mobile hue-" + theme.Key + (dark ? "" : " light") + (reduceMotion ? " still" : ""),
-            top, stage, popup switch { "appearance" => Appearance(), "" => null, _ => Options() });
+            top, stage, popup switch { "appearance" => Appearance(), "updates" => updates?.Dialog(() => { popup = ""; Invalidate(); }), "" => null, _ => Options() });
         app.OnKeyDown = e => { if (popup != "" && e.Key == "Escape") Back(); };
         return app;
     }

@@ -14,6 +14,8 @@
 </p>
 
 <p align="center">
+  <a href="docs/guide.md"><strong>Headset &amp; voice setup</strong></a> ·
+  <a href="docs/cli.md">CLI &amp; TUI</a> ·
   <a href="https://github.com/mysteriousmy/AudioRelaySharp/releases/latest">Download</a> ·
   <a href="#installation">Install</a> · <a href="#first-connection">First connection</a> ·
   <a href="#build-from-source">Build</a> · <a href="#license">License</a>
@@ -28,6 +30,10 @@ This independent project uses its own protocol. Use AudioRelaySharp on the other
 ## Features
 
 - **Listen, speak, or do both.** Capture system playback or a microphone. Mix and match send and receive directions for each connection. Pause all streams or change individual levels.
+- **Set up a headset in one step.** Quick setup separates the phone mic from computer playback. [See which input to pick in your game or call](docs/guide.md#headset).
+- **Hear what your mic sounds like.** Compare four seconds of raw and processed speech. Choose a voice preset, adjust ten EQ bands or download GTCRN, DeepFilterNet 3 or DeepFilterNet 2 for local noise suppression. All three downloads are optional.
+- **Keep streaming with the window closed.** Run `AudioRelaySharp serve` on a desktop. Use the [terminal dashboard, CLI or JSON](docs/cli.md) to control the same session.
+- **Handle uneven networks.** Native clients support adaptive packet recovery on UDP, a separate return bitrate, manual IPv6 addresses and direct Android USB forwarding through ADB.
 - **Route several devices at once.** On Linux, get a separate virtual speaker and microphone for each peer with PipeWire or PulseAudio. On Windows and macOS, select an existing audio endpoint or virtual cable.
 - **Connect locally.** Discover nearby devices, enter an address manually or scan the desktop QR code. Review the requested directions and pair devices before sending audio.
 - **Tune the stream.** Choose Opus or PCM, adjust the playback buffer while listening and inspect jitter, lost packets, queue depth and clock drift.
@@ -131,18 +137,20 @@ Open **Settings → Updates → Check for updates** on desktop or Android. Autom
 
 The **web player** has the same controls at the bottom of the page. Automatic checks start off and your choice applies to that site. To update a bundled web player, update the sharing computer and refresh the page.
 
-Checks contact GitHub over HTTPS for the latest stable release. GitHub can see the request's IP address. Audio, device names and pairing data stay out of the request. **View release** opens the downloads in your browser. You choose when to install. **Skip this version** hides that reminder and keeps the release available in Settings.
+Checks contact GitHub over HTTPS for the latest stable release. GitHub can see the request's IP address. Audio, device names and pairing data stay out of the request. Read the release highlights in the update dialog. **Download for this device** opens the matching GitHub asset in your browser. If no matching asset is available, open the release page. Verify the file, then run the installer or replace the portable build yourself. **Skip this version** hides that reminder and keeps the release available in Settings.
 
 Windows and Linux packages use UPX for the main executable in both editions. Some security tools may flag packed files. Verify downloads against the release's `SHA256SUMS`. For an unpacked executable, use a local `dotnet publish` build as described in the [build guide](docs/build.md).
 
 ## First connection
+
+**Quick setup** on the computer offers **Listen**, **Mic only** and **Headset**. Apply a mode, then select the same mode on the phone when connecting. Use the [hands-on guide](docs/guide.md) for the browser, sidetone fixes, mic monitoring and USB.
 
 ### Listen to your computer on a phone
 
 1. Put both devices on the same trusted network. If the UI opens in Chinese, select **设置 → English** on each device.
 2. On the computer, open **Routing → When others connect**. Set **Send from** to **System audio** or a specific playback device. Go back to **Studio** and select **Share audio**.
 3. On the phone, choose the computer in **Devices → Connect**. Select your speaker or headphones under **Receive on**. Leave sending off if you only want to listen.
-4. Compare the six digits on both screens. Confirm the requested directions on the computer. Start a song and check the level meter. If discovery fails, enter the computer's IPv4 address, optionally followed by its port.
+4. Compare the six digits on both screens. Confirm the requested directions on the computer. Start a song and check the level meter. If discovery fails, enter the computer's IP address. Include brackets for an IPv6 address with a port, e.g. `[fd00::12]:24832`. Discovery uses IPv4.
 5. Open the chart on the device card for live statistics. **Pause** keeps the session open. **End** disconnects and releases the route.
 
 <details>
@@ -180,7 +188,7 @@ On Linux, choose an independent virtual speaker and microphone for incoming conn
 
 ## Quality and latency
 
-**The device that connects chooses the codec for both directions. Each listener controls its own playback buffer.** If a phone connects to a computer, the phone chooses the quality. The computer can still adjust how much of the returning microphone stream it buffers. A second phone can choose different settings.
+**The connecting device chooses quality. Each receiver controls its own playback buffer.** For two-way audio, set **Audio quality** to 128 kbps on the phone and **Send quality** to 32 kbps to hear stereo playback and send a mono mic. Both directions use the same quality by default and when connecting to older native hosts. Other clients can choose independently.
 
 | Setting | Choices |
 | --- | --- |
@@ -245,7 +253,7 @@ python3 scripts/release.py win-x64-compatible --installers --web-dir artifacts/b
 python3 scripts/release.py osx-universal --installers --web-dir artifacts/browser/wwwroot
 
 # Android, with JDK, Android SDK 37 and NDK 28.2.13676358
-dotnet workload install android
+dotnet workload install android --version 11.0.100.1
 python3 scripts/release.py android
 
 python3 scripts/check-release.py

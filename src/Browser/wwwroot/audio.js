@@ -1,9 +1,10 @@
 // The UI only reads status. Audio runs on the AudioWorklet rendering thread.
 let current, status = 'idle', gain = 100, bufferMs = 10, custom = false;
-let opus, savedKbps = 0;
+let opus, savedKbps = 0, savedUplink = 0;
 const validBuffer = ms => Number.isInteger(ms) && ms >= 0 && ms <= 200 && ms % 5 === 0;
 try {
     savedKbps = Number(localStorage.getItem('ars.kbps')) || 0;
+    savedUplink = Number(localStorage.getItem('ars.uplink')) || 0;
     const saved = JSON.parse(localStorage.getItem('ars.playback'));
     if (saved && validBuffer(saved.ms)) {
         bufferMs = saved.ms;
@@ -15,6 +16,12 @@ export function peak() { return current?.peak ?? 0; }
 export function buffer() { return bufferMs; }
 export function isCustom() { return custom; }
 export function quality() { return Number.isSafeInteger(savedKbps) && savedKbps > 0 && savedKbps <= 1536 ? savedKbps : 0; }
+export function uplink() { return savedUplink; }
+export function setUplink(kbps) {
+    savedUplink = kbps;
+    try { localStorage.setItem('ars.uplink', String(kbps)); } catch { /* Session only. */ }
+}
+export function requestRouting() { current?.worker?.postMessage({send:new Int32Array([-2])}); }
 export function setQuality(kbps) {
     savedKbps = kbps;
     try { localStorage.setItem('ars.kbps', String(kbps)); } catch { /* Session only. */ }
@@ -109,7 +116,8 @@ async function signal(s, message) {
     },1500);
 }
 
-export async function connect(mode, kbps = 128) {
+export async function connect(mode, kbps = 128, uplink = 0) {
+    const upload = mode === 'duplex' && uplink ? uplink : kbps;
     stop();
     const s = current = {};
     status='working';
@@ -119,7 +127,7 @@ export async function connect(mode, kbps = 128) {
         if (s !== current) return;
         if (ctx.sampleRate !== 48000) throw new Error('sample rate');
         let codec = null;
-        if (kbps !== 1536) {
+        if (kbps !== 1536 || upload !== 1536) {
             try {
                 // Compile once, before capture starts. The worker and worklet
                 // share compiled code but have independent, fixed-size memory.
@@ -146,7 +154,7 @@ export async function connect(mode, kbps = 128) {
         if (s !== current) return;
         const deviceFrames = Math.round(ctx.baseLatency * ctx.sampleRate) || 0;
         s.node=new AudioWorkletNode(ctx,'relay-pcm',{
-            outputChannelCount:[2], processorOptions:{mode,bufferMs,kbps,codec,deviceFrames}
+            outputChannelCount:[2], processorOptions:{mode,bufferMs,kbps,upload,codec:kbps === 1536 ? null : codec,deviceFrames}
         });
         s.gain=ctx.createGain();
         s.gain.gain.value=gain/100;
@@ -160,7 +168,7 @@ export async function connect(mode, kbps = 128) {
         };
         worker.onerror=()=>{if(s===current)stop('浏览器音频处理出错。');};
         s.node.port.postMessage({port:port1},[port1]);
-        worker.postMessage({mode,kbps,codec,port:port2},[port2]);
+        worker.postMessage({mode,kbps,upload,codec,port:port2},[port2]);
         s.node.onprocessorerror=()=>{if(s===current)stop('浏览器音频处理出错。');};
     } catch (e) {
         console.error(e);

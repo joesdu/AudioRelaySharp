@@ -69,11 +69,15 @@ public sealed class AudioRing
     }
 }
 
-public sealed record Device(string Id, string Name, bool Capture);
+public sealed record Device(string Id, string Name, bool Capture)
+{
+    public bool Primary { get; init; }
+}
 
 public interface IAudioBackend
 {
     IReadOnlyList<Device> Devices();
+    bool IsMicrophoneSink(string id) => id == "virtual";
     // Capture feeds a ring. Playback consumes one. The handle owns all native resources.
     IDisposable Open(bool capture, string id, string peer, AudioRing ring, Action<string> fail);
 }
@@ -158,7 +162,7 @@ public sealed class Playout
     }
 
     int Packets(int ms) => (ms + period - 1) / period;
-    public long Missing, Late, Duplicates, Skipped, Received, Starvations;
+    public long Missing, Recovered, Late, Duplicates, Skipped, Received, Starvations;
     public int TargetMs { get; private set; }
     public BufferConstraint Constraint { get; private set; }
     public int QueuedMs { get { lock (gate) return next < 0 ? 0 : (int)Math.Max(0, last - next + 1) * period; } }
@@ -246,13 +250,59 @@ public sealed class Playout
                 primed = false;
                 Array.Clear(lengths);
             }
-            packet.CopyTo(packets.AsSpan(slot * Audio.Bytes));
-            lengths[slot] = packet.Length;
-            indexes[slot] = seq;
-            last = Math.Max(last, seq);
-            PeakQueueMs = Math.Max(PeakQueueMs,(int)(last - next + 1) * period);
-            Received++;
-            if (waiting) Monitor.Pulse(gate);
+            Store(seq, slot, packet);
+        }
+    }
+
+    void Store(long seq, int slot, ReadOnlySpan<byte> packet)
+    {
+        packet.CopyTo(packets.AsSpan(slot * Audio.Bytes));
+        lengths[slot] = packet.Length;
+        indexes[slot] = seq;
+        last = Math.Max(last, seq);
+        PeakQueueMs = Math.Max(PeakQueueMs, (int)(last - next + 1) * period);
+        Received++;
+        if (waiting) Monitor.Pulse(gate);
+    }
+
+    internal RepairResult Repair(long first, int count, int stride, int length, ReadOnlySpan<byte> parity)
+    {
+        lock (gate)
+        {
+            long end = first + (count - 1) * stride;
+            if (started && end < next) return RepairResult.Expired;
+            long gap = -1;
+            for (long seq = first; seq <= end; seq += stride)
+            {
+                int i = (int)seq & (Slots - 1);
+                if (indexes[i] != seq || lengths[i] == 0)
+                {
+                    if (started && seq < next) return RepairResult.Expired;
+                    if (gap >= 0) return RepairResult.Waiting;
+                    gap = seq;
+                }
+                else
+                {
+                    if (lengths[i] > parity.Length) return RepairResult.Expired;
+                    length ^= lengths[i];
+                }
+            }
+            if (gap < 0) return RepairResult.Complete;
+            // A repair cannot reset the playout clock or displace active data.
+            if (length <= 0 || length > parity.Length || gap - next >= Slots || last - gap >= Slots)
+                return RepairResult.Expired;
+            Span<byte> result = stackalloc byte[Audio.Bytes];
+            parity[..length].CopyTo(result);
+            for (long seq = first; seq <= end; seq += stride)
+            {
+                if (seq == gap) continue;
+                int i = (int)seq & (Slots - 1);
+                Recovery.Xor(result, packets.AsSpan(i * Audio.Bytes, Math.Min(lengths[i], length)));
+            }
+            if (gap < next) next = gap;
+            Store(gap, (int)gap & (Slots - 1), result[..length]);
+            Recovered++;
+            return RepairResult.Complete;
         }
     }
 
@@ -346,7 +396,8 @@ public sealed class Playout
             if (n > 0)
             {
                 packets.AsSpan(i * Audio.Bytes, n).CopyTo(destination);
-                lengths[i] = 0;
+                // Retain this slot until reuse. A later frame in its FEC block
+                // can still be recovered after this one has been played.
                 if (++stable * period >= 10000)
                 {
                     stable = 0;

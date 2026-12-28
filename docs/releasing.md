@@ -2,6 +2,10 @@
 
 The [Release workflow](https://github.com/mysteriousmy/AudioRelaySharp/actions/workflows/release.yml) builds from the checked-out commit. A branch run is a rehearsal. A matching version tag publishes the verified files. The [Tests workflow](https://github.com/mysteriousmy/AudioRelaySharp/actions/workflows/ci.yml) also runs on pushes to `main` and pull requests.
 
+Desktop packages also contain the local service, CLI and TUI. Windows packages include `ars.cmd` for console launches. Run the PipeWire service test on Linux before tagging. The Android job uses the .NET 11.0.100.1 workload set to keep the Android AOT toolchain consistent across fresh runners. The optional model downloads and ONNX Runtime test fixtures stay outside every release archive.
+
+Keep the English and Chinese change lists before the `### Downloads` heading in `scripts/release-notes.md`. The update dialog reads those bullet points. An asset is offered only when its exact name matches the expected platform, architecture, edition and package type.
+
 ## Preview a build
 
 Run **Actions → Release → Run workflow** on a branch or use the GitHub CLI.

@@ -56,7 +56,7 @@ public sealed class PlaybackPicker(Func<string, string> translate)
         BufferPreset.Normal => "普通", BufferPreset.Music => "听音乐", _ => "自定义"
     };
 
-    public Node Quality(EncodingMode current, Action<EncodingMode> select)
+    public Node Quality(EncodingMode? current, Action<EncodingMode> select)
     {
         var list = D("choices quality");
         list.Role = Role.Group;

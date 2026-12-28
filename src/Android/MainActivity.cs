@@ -22,6 +22,7 @@ namespace Relay;
 public sealed class MainActivity : AwAUIActivity
 {
     internal static RelayEngine? Engine;
+    internal static bool Visible { get; private set; }
     internal static AndroidAudio? AudioBackend;
     TaskCompletionSource<bool>? record;
     TaskCompletionSource<Intent?>? projectionGrant;
@@ -41,8 +42,22 @@ public sealed class MainActivity : AwAUIActivity
         }
         return new StudioApp(new StudioHost(Engine)
         {
-            Prepare = Prepare, StopService = StopAudio, ApplyDarkMode = SetBarContrast
+            Prepare = Prepare, StopService = StopAudio, ApplyDarkMode = SetBarContrast,
+            FloatingMic = SetFloatingMic
         });
+    }
+
+    bool SetFloatingMic(bool enable)
+    {
+        if (enable && !Android.Provider.Settings.CanDrawOverlays(this))
+        {
+            var uri = Android.Net.Uri.Parse("package:" + PackageName);
+            StartActivity(new Intent(Android.Provider.Settings.ActionManageOverlayPermission, uri));
+            return false;
+        }
+        // Refresh on the next main loop turn, after Studio saves the option.
+        Relay.AudioService.RefreshOverlay();
+        return true;
     }
 
     void SetBarContrast(bool dark)
@@ -85,6 +100,8 @@ public sealed class MainActivity : AwAUIActivity
     protected override void OnResume()
     {
         base.OnResume();
+        Visible = true;
+        Relay.AudioService.RefreshOverlay();
         if (Engine != null) SetBarContrast(Engine.Profile.Read.Dark);
         if (ApplicationContext?.GetSystemService(WifiService) is WifiManager manager)
         {
@@ -95,6 +112,8 @@ public sealed class MainActivity : AwAUIActivity
     }
     protected override void OnPause()
     {
+        Visible = false;
+        Relay.AudioService.RefreshOverlay();
         if (wifi?.IsHeld == true) wifi.Release();
         base.OnPause();
     }
@@ -160,7 +179,23 @@ public sealed class MainActivity : AwAUIActivity
 public sealed class AudioService : Service
 {
     internal static TaskCompletionSource<bool>? Ready;
+    static AudioService? active;
+    readonly Handler main = new(Looper.MainLooper!);
+    FloatingMic? overlay;
     ForegroundService types;
+    internal static void RefreshOverlay() => active?.Changed();
+
+    void Changed() => main.Post(() =>
+    {
+        if (active != this || MainActivity.Engine is not { } engine) return;
+        try
+        {
+            ((NotificationManager)GetSystemService(NotificationService)!).Notify(42, NotificationFor(engine.Paused));
+            if (engine.Profile.Read.FloatingMic) overlay ??= new(this, engine);
+            overlay?.Refresh();
+        }
+        catch (Exception e) { engine.Report(e.Message); }
+    });
     const string Channel = "relay-active";
     PowerManager.WakeLock? wake;
     Timer? idle;
@@ -179,6 +214,14 @@ public sealed class AudioService : Service
         {
             var manager = (NotificationManager)GetSystemService(NotificationService)!;
             manager.CreateNotificationChannel(new Android.App.NotificationChannel(Channel,"音频传输",NotificationImportance.Low));
+            if (intent?.Action == "mic")
+            {
+                var engine = MainActivity.Engine;
+                if (active == this && engine.Voice.MicrophoneInUse && !engine.Profile.Read.PushToTalk &&
+                    (!engine.Voice.Muted || ((KeyguardManager)GetSystemService(KeyguardService)!).IsDeviceLocked == false))
+                    engine.Voice.Mute();
+                return StartCommandResult.NotSticky;
+            }
             if (intent?.Action == "pause")
             {
                 MainActivity.Engine.SetPaused(!MainActivity.Engine.Paused);
@@ -210,6 +253,10 @@ public sealed class AudioService : Service
                 wake = ((PowerManager)GetSystemService(PowerService)!).NewWakeLock(WakeLockFlags.Partial,"AudioRelaySharp:Stream");
                 wake?.Acquire();
             }
+            active = this;
+            MainActivity.Engine.Voice.StateChanged -= Changed;
+            MainActivity.Engine.Voice.StateChanged += Changed;
+            Changed();
             lastBusy=System.Environment.TickCount64;
             idle ??= new Timer(_ =>
             {
@@ -228,12 +275,19 @@ public sealed class AudioService : Service
         var stop = PendingIntent.GetService(this,1,new Intent(this,typeof(AudioService)).SetAction("stop"),PendingIntentFlags.Immutable);
         var pause = PendingIntent.GetService(this,2,new Intent(this,typeof(AudioService)).SetAction("pause"),PendingIntentFlags.Immutable);
         bool en = MainActivity.Engine?.Profile.Read.English == true;
-        return new Notification.Builder(this,Channel)
+        var engine = MainActivity.Engine;
+        var builder = new Notification.Builder(this,Channel)
             .SetSmallIcon(paused ? Android.Resource.Drawable.IcMediaPause : Android.Resource.Drawable.IcMediaPlay)!
             .SetContentTitle("AudioRelaySharp")!
             .SetContentText(paused ? (en ? "Audio paused" : "收发声音已暂停") : (en ? "Audio service active" : "音频服务运行中 · 点击返回传输台"))!
-            .SetContentIntent(open)!.SetOngoing(true)!.SetOnlyAlertOnce(true)!
-            .AddAction(new Notification.Action.Builder((Android.Graphics.Drawables.Icon?)null,
+            .SetContentIntent(open)!.SetOngoing(true)!.SetOnlyAlertOnce(true)!;
+        if (engine?.Voice.MicrophoneInUse == true && !engine.Profile.Read.PushToTalk)
+        {
+            var microphone = PendingIntent.GetService(this, 3, new Intent(this, typeof(AudioService)).SetAction("mic"), PendingIntentFlags.Immutable);
+            string action = engine.Voice.Muted ? (en ? "Unmute mic" : "开麦") : (en ? "Mute mic" : "闭麦");
+            builder.AddAction(new Notification.Action.Builder((Android.Graphics.Drawables.Icon?)null, action, microphone).Build());
+        }
+        return builder.AddAction(new Notification.Action.Builder((Android.Graphics.Drawables.Icon?)null,
                 paused ? (en ? "Resume" : "继续") : (en ? "Pause" : "暂停"),pause).Build())!
             .AddAction(new Notification.Action.Builder((Android.Graphics.Drawables.Icon?)null,en ? "Stop all" : "停止全部",stop).Build())!
             .Build()!;
@@ -260,8 +314,11 @@ public sealed class AudioService : Service
     public override void OnDestroy()
     {
         idle?.Dispose();
+        active = null;
+        overlay?.Dispose();
         if (MainActivity.Engine is { } engine)
         {
+            engine.Voice.StateChanged -= Changed;
             engine.PauseChanged -= Refresh;
             engine.Serve(false);
             engine.SetPaused(false);

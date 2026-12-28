@@ -13,7 +13,7 @@ function receive(frame) {
 function send({data}) {
     if (!live) return;
     if (encoder) data = encoder.encode(data);
-    else if (compressed || data.byteLength !== 964) return;
+    else if (data.byteLength !== 964) return;
     const dc = direct ? channel : ws;
     if (dc.readyState !== 'open' && dc.readyState !== 1) return;
     // Some drivers run 16 render quanta together. A 2048-frame callback
@@ -30,22 +30,23 @@ function send({data}) {
     batchBytes += data.byteLength;
     batchPackets++;
 }
-function open({mode, port, kbps, codec}) {
-    compressed = !!codec;
+function open({mode, port, kbps, upload = kbps, codec}) {
+    compressed = !!codec && kbps !== 1536;
     // Opus frame sizes vary dramatically with silence. A queue of one loud
     // frame should not exhaust the budget for the first quiet frame.
-    const period = kbps === 10 ? 20 : 5;
+    const period = upload === 10 ? 20 : 5;
     maxBatch = 120 / period;
-    sendLimit = Math.max(2, Math.floor(30 / period)) * (4 + Math.ceil((kbps ?? 1536) * period / 8));
-    if (compressed && mode !== 'listen') {
+    sendLimit = Math.max(2, Math.floor(30 / period)) * (4 + Math.ceil((upload ?? 1536) * period / 8));
+    if (codec && upload !== 1536 && mode !== 'listen') {
         importScripts('/opus.js');
-        encoder = new RelayOpus(codec, kbps, true);
+        encoder = new RelayOpus(codec, upload, true);
     }
     audio = port;
     audio.onmessage = send;
     ws = new WebSocket('wss://' + location.host + '/listen');
     ws.binaryType = 'arraybuffer';
-    ws.onopen = () => signal(compressed ? mode + ' ' + kbps : mode);
+    ws.onopen = () => signal(mode === 'duplex' && upload !== kbps
+        ? mode + ' ' + kbps + ' ' + upload : compressed ? mode + ' ' + kbps : mode);
     ws.onmessage = ({data}) => {
         if (typeof data === 'string') {
             if (data.startsWith('start ')) {

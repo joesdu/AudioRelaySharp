@@ -99,7 +99,7 @@ public sealed partial class Studio
     Div WindowButtons()
     {
         bool maximized = titleWindow?.IsMaximized == true;
-        bool toTray = host.TrayAvailable && C.Tray;
+        bool toTray = host.Background || host.TrayAvailable && C.Tray;
         return D("caption-buttons", D("caption-divider"),
             CaptionButton("minimize", host.MinimizeToBackground ? "最小化到后台，再次启动应用可恢复窗口" : "最小化", A.Minus, () =>
             {

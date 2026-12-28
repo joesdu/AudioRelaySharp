@@ -4,11 +4,11 @@
     <IsAotCompatible>false</IsAotCompatible>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../../src/Service/Relay.Service.csproj" />
     <ProjectReference Include="../../src/Core/Relay.Core.csproj"/>
     <Compile Include="../../src/Android/PlaybackClock.cs" Link="PlaybackClock.cs"/>
     <Compile Include="../../src/UI/StudioTheme.cs" Link="StudioTheme.cs"/>
     <Compile Include="../../src/Native/VulkanFirstRenderer.cs" Link="VulkanFirstRenderer.cs"/>
-    <Compile Include="../../src/UI/CableRoute.cs" Link="CableRoute.cs"/>
     <Compile Include="../../src/Desktop/Windows/*.cs" Link="Windows/%(Filename)%(Extension)"/>
     <FrameworkReference Include="Microsoft.AspNetCore.App"/>
     <Compile Include="../../src/Desktop/WebAccess.cs" Link="WebAccess.cs"/>

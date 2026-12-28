@@ -2,7 +2,7 @@
 
 ## 基础环境
 
-使用 .NET SDK 11.0.100 或匹配 `global.json` 的 11.0 更新版。根解决方案包含桌面、公共界面、核心和测试。Android 和浏览器各自独立构建，普通桌面开发不需要安装移动工作负载。
+使用 .NET SDK 11.0.100 或匹配 `global.json` 的 11.0 更新版。根解决方案包含桌面、音频服务、公共界面、核心和测试。Android 和浏览器各自独立构建，普通桌面开发不需要安装移动工作负载。
 
 ```sh
 dotnet build -c Release
@@ -16,6 +16,30 @@ dotnet run --project src/Desktop
 依赖版本固定在各项目和 `Directory.Build.props`。当前使用 NuGet 正式版 AwAUI 0.3.28 和 AwAUI.Arc.Core 0.3.11。若要验证上游新修复，可将成套 AwAUI 包发布到本地 NuGet 源并覆盖 `AwVersion`，同时核对 Arc 版本，重新验证两种 Linux 后端和移动端。
 
 AwAUI.UI 0.3.28 自带的组件生成器要求 Roslyn 5.12，.NET 10 SDK 使用 Roslyn 5.9。仅在 Compatible 构建中通过 `AwAUIEnableGenerators` 关闭该生成器。当前根组件 `Studio` 没有需要比较和复制的组件属性，沿用基类默认实现即可。新增带属性的组件或升级框架时，需复核此设置。
+
+## 服务、终端与降噪测试
+
+`src/Service` 是桌面共享的控制层。构建桌面项目就包含命令行和 TUI。无需另装运行时服务，详见[命令行使用说明](cli.md)。Linux 可在隔离的 PipeWire 和 D-Bus 会话中验证两个本机服务的配对、双向传音和控制。安装 `pipewire`、`pw-cli`、WirePlumber、`dbus-run-session` 和 libopus 后，在根目录运行以下命令。
+
+```sh
+dotnet build AudioRelaySharp.slnx -c Release
+dotnet test tests/Relay.Tests -c Release -p:TestMacInterop=true
+bash scripts/test-pipewire.sh --service src/Desktop/bin/Release/net11.0/AudioRelaySharp
+```
+
+常规测试和发布均不下载 AI 模型。另有可选的数值对照测试，用 Python 的 ONNX Runtime 为 3 个上游模型生成固定输入和输出，然后在 C# 对比逐帧结果。下面的命令在 Linux 临时目录下载模型，校验文件并保留测试数据以便复查。请自行清理临时目录。使用绝对路径，避免把权重写入仓库。
+
+```sh
+root="$PWD"
+fixtures="$(mktemp -d)"
+python3 -m venv "$fixtures/venv"
+"$fixtures/venv/bin/python" -m pip install numpy onnxruntime
+(cd "$fixtures" && "$fixtures/venv/bin/python" "$root/tests/Voice/reference.py")
+dotnet run --project tests/Voice -c Release -- "$fixtures"
+(cd scripts/compatible && dotnet run --project ../../tests/Voice -c Release -p:ArsCompatible=true -- "$fixtures")
+```
+
+最后一行需要 .NET 10 SDK。生成测试数据和基准结果不需要给发行程序加入 Python、ONNX Runtime 或任何模型。
 
 ## 生成可分发包
 
@@ -183,7 +207,7 @@ python3 scripts/check-release.py
 需要 .NET Android 工作负载、JDK、Android SDK 37、匹配的 build-tools 与 NDK。0.3.3 使用 .NET SDK 11.0.101、.NET Android 37.2.31、JDK 21、build-tools 37.0.0 和 NDK 28.2.13676358 验证。若使用非默认安装路径，可用构建属性 `AndroidSdkDirectory`、`AndroidNdkDirectory` 和 `JavaSdkDirectory`。
 
 ```sh
-dotnet workload install android
+dotnet workload install android --version 11.0.100.1
 python3 scripts/release.py android
 ```
 

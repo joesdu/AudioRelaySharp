@@ -41,6 +41,7 @@
     </PropertyGroup>
   </Target>
   <ItemGroup>
+    <ProjectReference Include="../Service/Relay.Service.csproj" />
     <ProjectReference Include="../UI/Relay.UI.csproj"/>
     <PackageReference Include="AwAUI.Desktop.App" Version="$(AwVersion)"/>
     <EmbeddedResource Include="../../assets/relay-128.png" LogicalName="Relay.Window.png" Condition="'$(MacDesktop)' != 'true'"/>

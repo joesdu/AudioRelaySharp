@@ -46,6 +46,11 @@ jobs:
         run: |
           dotnet build AudioRelaySharp.slnx -c Release
           dotnet test tests/Relay.Tests -c Release -p:TestMacInterop=true
+      - name: Exercise the service, CLI and TUI on a private PipeWire graph
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends dbus-daemon pipewire-bin wireplumber libopus0
+          bash scripts/test-pipewire.sh --service src/Desktop/bin/Release/net11.0/AudioRelaySharp
       - name: Test browser audio and preferences
         run: node --test tests/Browser/audio.test.mjs
       - name: Check source packaging

@@ -8,7 +8,7 @@ namespace Relay;
 // This is mounted once per view. Rebuilding a card or switching tabs must
 // never initiate another HTTP request or interrupt an active connection.
 internal sealed class UpdatePanel(UpdateSettings initial, Action<UpdateSettings> save,
-    Func<string, string> translate, Action redraw, PlatformServices platform, IDispatcher? dispatcher) : IDisposable
+    Func<string, string> translate, Action redraw, PlatformServices platform, IDispatcher? dispatcher, Action<bool> present) : IDisposable
 {
     UpdateSettings state = initial;
     CancellationTokenSource? active;
@@ -81,15 +81,16 @@ internal sealed class UpdatePanel(UpdateSettings initial, Action<UpdateSettings>
             request.Dispose();
             error = result.Error;
             Change(state.Record(result, Now));
+            if (result.Version != null && (!automatic || state.ShouldNotify(Current))) present(automatic);
         }
         if (dispatcher != null) dispatcher.Post(Complete);
         else Complete();
     }
 
-    async void Open()
+    async void Open(Uri address)
     {
         bool launched;
-        try { launched = await platform.Launcher.LaunchUriAsync(ReleaseUpdates.Downloads); }
+        try { launched = await platform.Launcher.LaunchUriAsync(address); }
         catch (Exception e) when (e is not OutOfMemoryException) { launched = false; }
         if (launched || disposed) return;
         feedback = "无法打开浏览器，请在 GitHub 搜索 AudioRelaySharp";
@@ -122,13 +123,47 @@ internal sealed class UpdatePanel(UpdateSettings initial, Action<UpdateSettings>
     string Detail => OperatingSystem.IsBrowser() ? translate("请在共享端更新，然后刷新此页面。") :
         translate("查看发行说明并选择适合此设备的安装包。");
 
+    string? Notes => translate("发现新版本") == "发现新版本" ? state.Notes ?? state.NotesEnglish : state.NotesEnglish ?? state.Notes;
+    Uri? Package => ReleaseUpdates.Package(state.Latest, state.Asset);
+    void Show() => present(false);
+
+    public Node Dialog(Action close)
+    {
+        var download = Package;
+        var rows = D("sheetbody");
+        rows.Children.Add(T(state.HasUpdate(Current) ? Title : translate("已是最新版本") + "  v" + state.Latest, "h2"));
+        if (Notes is { Length: > 0 } notes)
+        {
+            rows.Children.Add(T(translate("本版新功能与改进"), "strong bright"));
+            foreach (var item in notes.Split('\n', 7).Take(6)) rows.Children.Add(T("•  " + item, "quiet"));
+        }
+        if (OperatingSystem.IsBrowser()) rows.Children.Add(T(Detail, "quiet"));
+        if (download != null && state.HasUpdate(Current))
+        {
+            rows.Children.Add(T(state.Asset!, "tiny"));
+            rows.Children.Add(T(translate("从 GitHub 下载，完成后打开文件安装或替换。"), "quiet"));
+        }
+        if (feedback != "") rows.Children.Add(T(translate(feedback), "quiet"));
+        return D("overlay", D("sheet dialog updates",
+            D("split", T(translate("软件更新"), "strong"), B("关闭", "ghost", close)),
+            rows,
+            D("row wrap",
+                download != null && state.HasUpdate(Current) ? B("下载对应版本", "main", () => Open(download)) : null,
+                B("发行说明", "", () => Open(ReleaseUpdates.Details(state.Latest))),
+                state.ShouldNotify(Current) ? B("忽略此版本", "ghost", () =>
+                {
+                    Change(state with { Dismissed = state.Latest });
+                    close();
+                }) : null)));
+    }
+
     public Node? Announcement(bool narrow)
     {
         if (!state.ShouldNotify(Current)) return null;
         return D(narrow ? "card updates highlight" : "card updates highlight split-update",
             D(narrow ? "stack" : "stack grow", T(Title, "strong bright"),
-                T(feedback.Length > 0 ? translate(feedback) : Detail, "quiet")),
-            D("row wrap", B("查看新版", "main", Open),
+                T(feedback.Length > 0 ? translate(feedback) : Notes?.Split('\n', 2)[0] ?? Detail, "quiet")),
+            D("row wrap", B("查看新版", "main", Show),
                 B("忽略此版本", "ghost", () => Change(state with { Dismissed = state.Latest }))));
     }
 
@@ -159,6 +194,6 @@ internal sealed class UpdatePanel(UpdateSettings initial, Action<UpdateSettings>
                     newer ? T(problem == null ? Detail : translate(problem), "quiet") : null,
                     feedback.Length > 0 ? T(translate(feedback), "quiet") : null),
                 D("row wrap", B(busy ? "检查中…" : "检查更新", newer ? "" : "solid", () => Check(false), busy),
-                    newer ? B("查看新版", "main", Open) : problem != null ? B("前往发布页", "", Open) : null)));
+                    newer ? B("查看新版", "main", Show) : problem != null ? B("前往发布页", "", () => Open(ReleaseUpdates.Downloads)) : null)));
     }
 }

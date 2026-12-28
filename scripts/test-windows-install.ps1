@@ -52,6 +52,41 @@ try {
     Invoke-CheckedProgram $program '--check-opus'
     Invoke-CheckedProgram $program '--check-local'
     Invoke-CheckedProgram $program '--check-rtc'
+    # Exercise the real GUI-subsystem NativeAOT executable and its same-user
+    # control pipe. Use a disposable profile without touching audio devices.
+    $env:ARS_PROFILE = Join-Path $work 'Control profile'
+    $env:ARS_LOCAL_ONLY = '1'
+    $console = Join-Path $install 'ars.cmd'
+    $server = Start-Process -FilePath $program -ArgumentList 'serve' -PassThru `
+        -RedirectStandardOutput (Join-Path $work 'service.log') -RedirectStandardError (Join-Path $work 'service-error.log')
+    try {
+        $ready = $false
+        for ($i = 0; $i -lt 60; $i++) {
+            if ($server.HasExited) { break }
+            if (Select-String -LiteralPath (Join-Path $work 'service.log') -Pattern ' ready ' -Quiet) {
+                $ready = $true
+                break
+            }
+            Start-Sleep -Milliseconds 250
+        }
+        if (-not $ready) { throw 'Service failed to start' }
+        $reply = & $console quality 256 32 --json | ConvertFrom-Json
+        if (-not $reply.ok) { throw "Could not update service preferences" }
+        for ($i = 0; $i -lt 6; $i++) {
+            $status = & $console status --json | ConvertFrom-Json
+            if (-not $status.ok -or $status.state.client.codec -ne 'Opus256' -or
+                $status.state.client.uplink -ne 'Opus32') { throw 'Unexpected service status' }
+        }
+        $reply = & $console shutdown --json | ConvertFrom-Json
+        if (-not $reply.ok -or -not $server.WaitForExit(10000) -or $server.ExitCode -ne 0) {
+            throw 'Service failed to shut down'
+        }
+    } catch {
+        Get-Content (Join-Path $work 'service-error.log') -Tail 20
+        throw
+    } finally {
+        if (-not $server.HasExited) { $server.Kill(); $server.WaitForExit() }
+    }
     Write-Host 'Verified installed files, native audio loopback and WebRTC configuration.'
     Invoke-CheckedProgram $uninstall "$quiet /LOG=""$work\uninstall.log"""
     if (Test-Path $program) { throw "Executable still present after uninstall" }

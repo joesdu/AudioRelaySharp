@@ -21,13 +21,17 @@ public sealed class Link(string key, string name, bool incoming)
     public bool RemoteSends { get; internal set; }
     public bool RemoteReceives { get; internal set; }
     public volatile bool Connected;
+    public bool CanAskForRouting { get; internal set; }
+    public volatile bool RoutingRequested;
+    internal volatile bool AskForRouting;
     public volatile string PairingCode = "";
     public volatile Route? Route;
     public volatile Meter Stats = new();
     internal readonly CancellationTokenSource Stop = new();
     public CancellationToken Token => Stop.Token;
     internal volatile bool RetryAllowed;
-    public void Disconnect() => Stop.Cancel();
+    internal volatile bool Restart;
+    public void Disconnect() { Restart = false; Stop.Cancel(); }
     internal void Pause() { RetryAllowed = true; Stop.Cancel(); }
     public void Fail(string message) { Error = message; Disconnect(); }
 }
@@ -49,7 +53,10 @@ public sealed class RelayEngine : IDisposable
     readonly ConcurrentDictionary<Request, byte> requests = new();
     readonly CancellationTokenSource quit = new();
     readonly Socket udp;
-    readonly int udpPort;
+    readonly Socket? udp6;
+    readonly Task? receiver6;
+    readonly IPAddress listenAddress6;
+    TcpListener? listener6;
     readonly IPAddress listenAddress;
     bool needsLocalPort;
     readonly Dictionary<string, ChannelMix> hostMix = new();
@@ -59,6 +66,7 @@ public sealed class RelayEngine : IDisposable
     public Profile Profile { get; }
     public IAudioBackend Backend { get; }
     public SharedCapture Devices { get; }
+    public VoiceControl Voice { get; }
     public volatile bool Paused;
     public event Action<bool>? PauseChanged;
     public void SetPaused(bool pause)
@@ -68,6 +76,7 @@ public sealed class RelayEngine : IDisposable
         PauseChanged?.Invoke(pause);
     }
     public Discovery? Radar { get; }
+    public bool LocalOnly => IPAddress.IsLoopback(listenAddress);
     public bool Hosting => Volatile.Read(ref listener) != null;
     public Func<Request, Task<bool>>? Approval { get; init; }
     public Link[] Links => links.Values.OrderBy(x => x.Key).ToArray();
@@ -93,6 +102,33 @@ public sealed class RelayEngine : IDisposable
             return c with { Routes = routes };
         });
         RefreshBuffers();
+    }
+
+    // Device changes require a fresh handshake. Changing a route never
+    // inherits the pairing scope of the old capture or playback endpoint.
+    public void RequestRouting(Link link)
+    {
+        if (!link.Connected || !link.CanAskForRouting || link.Incoming || link.Route is not { Send: true, Receive: true })
+            throw new InvalidOperationException("请在电脑端选择防耳返。");
+        link.AskForRouting = true;
+    }
+
+    public void ApplyScene(RoutingPlan plan, Link? link = null)
+    {
+        lock (state)
+        {
+            if (link != null && (link.Incoming != plan.Hosting || !link.Connected ||
+                !links.TryGetValue(link.Key, out var current) || current != link || link.Token.IsCancellationRequested))
+                throw new InvalidOperationException("连接已结束");
+            // Browsers use host defaults. Native peers keep their own overrides.
+            string? id = link is { Browser: false } ? link.Identity : null;
+            Profile.Update(c => AudioScenarios.Apply(c, plan, id));
+            if (link == null) return;
+            link.RoutingRequested = false;
+            if (link.Route is { } r && r.Source == plan.Source && r.Sink == plan.Sink) return;
+            link.Restart = !link.Incoming;
+            link.Pause();
+        }
     }
 
     public void ClearRoutes()
@@ -133,19 +169,41 @@ public sealed class RelayEngine : IDisposable
         Profile = profile;
         Backend = backend;
         Devices = new SharedCapture(backend);
+        Voice = new VoiceControl(profile);
+        if (Voice.Warning != null) Report(Voice.Warning);
         listenAddress = loopbackOnly ? IPAddress.Loopback : IPAddress.Any;
         needsLocalPort = loopbackOnly;
-        udp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
-        try { udp.Bind(new IPEndPoint(listenAddress, loopbackOnly ? 0 : profile.Read.Port)); }
-        catch (SocketException) { udp.Bind(new IPEndPoint(listenAddress, 0)); }
-        udpPort = ((IPEndPoint)udp.LocalEndPoint!).Port;
-        udp.ReceiveBufferSize = 256 * 1024;
-        udp.SendTimeout = 100;
-        // On Darwin, closing the socket cannot abort a blocking UDP receive.
-        // Bound the wait even if the local wake-up datagram is dropped.
-        if (OperatingSystem.IsMacOS()) udp.ReceiveTimeout = 1000;
-        receiver = Task.Factory.StartNew(Receive, TaskCreationOptions.LongRunning);
+        listenAddress6 = loopbackOnly ? IPAddress.IPv6Loopback : IPAddress.IPv6Any;
+        udp = MediaSocket(listenAddress, loopbackOnly ? 0 : profile.Read.Port);
+        receiver = Task.Factory.StartNew(() => Receive(udp), TaskCreationOptions.LongRunning);
+        if (Socket.OSSupportsIPv6)
+        {
+            try
+            {
+                udp6 = MediaSocket(listenAddress6, loopbackOnly ? 0 : profile.Read.Port);
+                receiver6 = Task.Factory.StartNew(() => Receive(udp6), TaskCreationOptions.LongRunning);
+            }
+            catch (SocketException) { /* IPv6 can be disabled per interface. */ }
+        }
         if (discovery && !loopbackOnly) Radar = new Discovery(profile, () => Hosting, Report);
+    }
+
+    static Socket MediaSocket(IPAddress address, int port)
+    {
+        var socket = new Socket(address.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+        try
+        {
+            if (address.AddressFamily == AddressFamily.InterNetworkV6) socket.DualMode = false;
+            try { socket.Bind(new IPEndPoint(address, port)); }
+            catch (SocketException) when (port != 0) { socket.Bind(new IPEndPoint(address, 0)); }
+            // Accommodate short bursts on several streams. A send stall must
+            // end before a typical playout buffer would be exhausted.
+            if (socket.ReceiveBufferSize < 256 * 1024) socket.ReceiveBufferSize = 256 * 1024;
+            socket.SendTimeout = 10;
+            if (OperatingSystem.IsMacOS()) socket.ReceiveTimeout = 1000;
+            return socket;
+        }
+        catch { socket.Dispose(); throw; }
     }
 
     public void Start()
@@ -177,10 +235,24 @@ public sealed class RelayEngine : IDisposable
                 catch { server.Stop(); throw; }
                 listener = server;
                 _ = Task.Run(() => Accept(server));
+                if (udp6 != null)
+                {
+                    var v6 = new TcpListener(listenAddress6, Profile.Read.Port);
+                    try
+                    {
+                        v6.Server.DualMode = false;
+                        v6.Start(16);
+                        listener6 = v6;
+                        _ = Task.Run(() => Accept(v6));
+                    }
+                    catch (SocketException) { v6.Stop(); Report("IPv6 不可用，正在使用 IPv4"); }
+                }
                 Radar?.HostEnabled();
             }
             else
             {
+                listener6?.Stop();
+                listener6 = null;
                 listener?.Stop();
                 listener = null;
                 foreach (var l in links.Values.Where(x => x.Incoming)) l.Pause();
@@ -188,9 +260,11 @@ public sealed class RelayEngine : IDisposable
         }
     }
 
+    bool Listening(TcpListener server) => Volatile.Read(ref listener) == server || Volatile.Read(ref listener6) == server;
+
     async Task Accept(TcpListener server)
     {
-        while (listener == server)
+        while (Listening(server))
         {
             try
             {
@@ -199,7 +273,7 @@ public sealed class RelayEngine : IDisposable
                 var link = new Link(key, key, true);
                 lock (state)
                 {
-                    if (listener != server || links.Count >= 16 || !links.TryAdd(key, link)) { tcp.Dispose(); continue; }
+                    if (!Listening(server) || links.Count >= 16 || !links.TryAdd(key, link)) { tcp.Dispose(); continue; }
                 }
                 _ = Task.Run(async () =>
                 {
@@ -213,7 +287,7 @@ public sealed class RelayEngine : IDisposable
             }
             catch (Exception ex) when (ex is OperationCanceledException or SocketException or ObjectDisposedException)
             {
-                if (listener == server && !quit.IsCancellationRequested) await Task.Delay(300);
+                if (Listening(server) && !quit.IsCancellationRequested) await Task.Delay(300);
             }
         }
     }
@@ -240,13 +314,15 @@ public sealed class RelayEngine : IDisposable
             {
                 try
                 {
-                    using var tcp = new TcpClient(AddressFamily.InterNetwork);
                     using var attempt = CancellationTokenSource.CreateLinkedTokenSource(link.Token);
                     attempt.CancelAfter(5000);
                     link.Phase = "正在连接";
-                    var found = Radar?.Devices.FirstOrDefault(d => d.Device.Id == target.Id)?.Device;
+                    var found = target.Id.Length == 0 || target.Address.Contains(':') || target.Address == "127.0.0.1"
+                        ? null : Radar?.Devices.FirstOrDefault(d => d.Device.Id == target.Id)?.Device;
                     var address = found ?? target;
-                    await tcp.ConnectAsync(IPAddress.Parse(address.Address), address.Port, attempt.Token);
+                    var ip = IPAddress.Parse(address.Address);
+                    using var tcp = new TcpClient(ip.AddressFamily);
+                    await tcp.ConnectAsync(ip, address.Port, attempt.Token);
                     await Run(tcp, link, target with { Address = address.Address, Port = address.Port }, desired);
                     desired = null;
                 }
@@ -272,7 +348,16 @@ public sealed class RelayEngine : IDisposable
             }
         }
         catch (OperationCanceledException) { }
-        finally { Remove(link); }
+        finally
+        {
+            lock (state)
+            {
+                Remove(link);
+                if (link.Restart && !quit.IsCancellationRequested &&
+                    Profile.Read.Saved.FirstOrDefault(t => t.Id == link.Identity) is { } saved)
+                    Connect(saved);
+            }
+        }
     }
 
     public async Task<bool> Approve(Request request, CancellationToken token)
@@ -319,10 +404,18 @@ public sealed class RelayEngine : IDisposable
         var ct = handshake.Token;
         var cfg = Profile.Read;
         var ip = ((IPEndPoint)tcp.Client.RemoteEndPoint!).Address;
+        // adb reverse is a TCP-only loopback path on Android. Do not spend
+        // a negotiation interval probing an unrelated local UDP endpoint.
+        if (!server && OperatingSystem.IsAndroid() && IPAddress.IsLoopback(ip))
+            cfg = cfg with { Transport = TransportMode.Tcp };
+        var socket = ip.AddressFamily == AddressFamily.InterNetwork ? udp :
+            udp6 ?? throw new InvalidDataException("IPv6 不可用");
+        int udpPort = ((IPEndPoint)socket.LocalEndPoint!).Port;
         string name = Config.Clean(cfg.Name);
         Hello other;
         string fingerprint, clientId, serverId, challenge;
         Route local;
+        bool? remoteMic;
         if (server)
         {
             await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
@@ -333,7 +426,7 @@ public sealed class RelayEngine : IDisposable
             // those peers and advertise the whole supported set separately.
             await Write(tls, new Hello(name, cfg.HostSource != "off", cfg.HostSink != "off",
                 udpPort, EncodingMode.Opus160, challenge, Transport: cfg.Transport,
-                Encodings: AudioQuality.Choices.ToArray()), RelayJson.Default.Hello, ct);
+                Encodings: AudioQuality.Choices.ToArray(), Repair: cfg.Repair != RepairMode.Off, DuplexRates: true, RoutingHelp: !OperatingSystem.IsAndroid()), RelayJson.Default.Hello, ct);
             other = await Read(tls, RelayJson.Default.Hello, ct);
             if (other.PublicKey == null || other.Proof == null || other.Nonce != challenge)
                 throw new AuthenticationException("缺少设备凭据");
@@ -345,9 +438,15 @@ public sealed class RelayEngine : IDisposable
             var preferred = cfg.Preferred(fingerprint, true);
             if (OperatingSystem.IsAndroid() && preferred.Send && cfg.HostSource != preferred.Source)
                 preferred = preferred with { Source = cfg.HostSource };
+            if (other.Uplink is { } rate && (!Enum.IsDefined(rate) || !other.Send || !other.Receive || !other.DuplexRates))
+                throw new InvalidDataException("无效的上行音质");
             local = preferred with { Source = other.Receive && cfg.HostSource != "off" ? preferred.Source : "off",
-                Sink = other.Send && cfg.HostSink != "off" ? preferred.Sink : "off", Codec = other.Codec };
-            await Write(tls, new Offer(local.Send, local.Receive), RelayJson.Default.Offer, ct);
+                Sink = other.Send && cfg.HostSink != "off" ? preferred.Sink : "off",
+                Codec = other.Codec, Uplink = null };
+            if (local.Receive && other.Uplink is { } upload)
+                local = local with { Codec = upload, Uplink = local.Send ? other.Codec : null };
+            remoteMic = other.Mic;
+            await Write(tls, new Offer(local.Send, local.Receive, VoiceControl.IsMic(local.Source)), RelayJson.Default.Offer, ct);
         }
         else
         {
@@ -377,10 +476,18 @@ public sealed class RelayEngine : IDisposable
             if (!(other.Encodings?.Contains(preferred.Codec) ?? preferred.Codec <= EncodingMode.Opus256))
                 throw new InvalidDataException("共享端不支持此音质，请更新对方应用或选择 PCM、96、160、256 kbps");
             local = preferred with { Source = other.Receive ? preferred.Source : "off", Sink = other.Send ? preferred.Sink : "off" };
+            if (!other.DuplexRates || !local.Send || !local.Receive) local = local with { Uplink = null };
+            if (local.Uplink is { } upload && other.Encodings?.Contains(upload) != true)
+                throw new InvalidDataException("共享端不支持此上行音质");
             await Write(tls, new Hello(name, local.Send, local.Receive, udpPort, local.Codec, challenge, key,
-                privateKey.SignData(Proof(serverId, challenge), HashAlgorithmName.SHA256), cfg.Transport), RelayJson.Default.Hello, ct);
+                privateKey.SignData(Proof(serverId, challenge), HashAlgorithmName.SHA256), cfg.Transport,
+                Repair: other.Repair && cfg.Repair != RepairMode.Off, DuplexRates: other.DuplexRates,
+                Uplink: local.Uplink, Mic: VoiceControl.IsMic(local.Source)), RelayJson.Default.Hello, ct);
             var offer = await Read(tls, RelayJson.Default.Offer, ct);
-            local = local with { Source = offer.Receive ? local.Source : "off", Sink = offer.Send ? local.Sink : "off" };
+            remoteMic = offer.Mic;
+            local = local with { Source = offer.Receive ? local.Source : "off", Sink = offer.Send ? local.Sink : "off",
+                Codec = offer.Send ? local.Codec : local.Transmit,
+                Uplink = offer.Receive && offer.Send ? local.Uplink : null };
         }
         if (other.Port is <= 0 or > 65535 || !Enum.IsDefined(other.Codec) || !Enum.IsDefined(other.Transport) || !local.Send && !local.Receive)
             throw new InvalidDataException("没有可用的音频方向，请检查双方的输入与输出");
@@ -460,7 +567,9 @@ public sealed class RelayEngine : IDisposable
         // Fresh timing and codec state on every transport, with the same local mixer.
         var meter = link.Stats = new Meter(local) { Mix = mix };
         meter.Paused = Paused;
-        using var transport = new UdpMedia(udp, new IPEndPoint(ip, other.Port), accepted.Session, accepted.Keys, server, meter);
+        var repair = other.Repair ? cfg.Repair : RepairMode.Off;
+        using var transport = new UdpMedia(socket, new IPEndPoint(ip, other.Port), accepted.Session, accepted.Keys, server, meter,
+            repair, local);
         CryptographicOperations.ZeroMemory(accepted.Keys);
         transport.Listening = local.Receive;
         if (!media.TryAdd(accepted.Session, transport)) throw new InvalidDataException("重复的会话");
@@ -471,13 +580,17 @@ public sealed class RelayEngine : IDisposable
             ct.ThrowIfCancellationRequested();
             handshake.CancelAfter(Timeout.Infinite);
             if (!direct) media.TryRemove(accepted.Session, out _);
+            meter.RepairNegotiated = direct && repair != RepairMode.Off;
             meter.Transport = direct ? "UDP" : "TCP";
             var control = new Control(link, tls, direct ? transport : null);
             // A device can report failure synchronously from Open or on its audio thread.
             link.Error = "";
+            using var voice = Voice.Attach(meter, local, remoteMic != false && local.Receive && Backend.IsMicrophoneSink(local.Sink));
             using var pump = new MediaPump(Devices, local, link.Name + " · " + fingerprint[..4], meter,
                 direct ? transport.Send : control.Send, link.Fail);
             RefreshBuffer(link);
+            link.CanAskForRouting = !server && other.RoutingHelp && local.Send && local.Receive;
+            link.AskForRouting = link.RoutingRequested = false;
             link.Connected = true;
             link.Phase = "已连接 · " + meter.Transport;
             await control.Run();
@@ -514,15 +627,15 @@ public sealed class RelayEngine : IDisposable
         return JsonSerializer.Deserialize(data, type) ?? throw new InvalidDataException("控制帧无效");
     }
 
-    void Receive()
+    void Receive(Socket socket)
     {
         var bytes = new byte[DatagramCipher.Max + 1];
-        var sender = new SocketAddress(AddressFamily.InterNetwork);
+        var sender = new SocketAddress(socket.AddressFamily);
         while (!quit.IsCancellationRequested)
         {
             try
             {
-                int size = udp.ReceiveFrom(bytes, SocketFlags.None, sender);
+                int size = socket.ReceiveFrom(bytes, SocketFlags.None, sender);
                 if (size is <= 32 or > DatagramCipher.Max) continue;
                 if (media.TryGetValue(BinaryPrimitives.ReadInt64LittleEndian(bytes), out var pipe))
                     pipe.Receive(sender, bytes.AsSpan(0, size));
@@ -533,22 +646,31 @@ public sealed class RelayEngine : IDisposable
         }
     }
 
-    public void Dispose()
+    static void Wake(Socket socket, Task receiver)
     {
-        quit.Cancel();
         if (OperatingSystem.IsMacOS() && !receiver.IsCompleted)
         {
             // Wake our own receive thread before disposing its handle. A one-byte
             // datagram is always ignored, even if it arrives during a live stream.
-            try { udp.SendTo("\0"u8, new IPEndPoint(IPAddress.Loopback, udpPort)); }
+            var address = socket.AddressFamily == AddressFamily.InterNetwork ? IPAddress.Loopback : IPAddress.IPv6Loopback;
+            try { socket.SendTo("\0"u8, new IPEndPoint(address, ((IPEndPoint)socket.LocalEndPoint!).Port)); }
             catch (SocketException) { /* ReceiveTimeout is the fallback. */ }
             catch (ObjectDisposedException) { }
         }
+    }
+
+    public void Dispose()
+    {
+        quit.Cancel();
+        Wake(udp, receiver);
+        if (udp6 != null) Wake(udp6, receiver6!);
         Serve(false);
         Radar?.Dispose();
         foreach (var link in links.Values) link.Disconnect();
         udp.Dispose();
+        udp6?.Dispose();
         receiver.Wait(1000);
+        receiver6?.Wait(1000);
         SpinWait.SpinUntil(() => links.IsEmpty, 2000);
         Profile.Certificate.Dispose();
     }

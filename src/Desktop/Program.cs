@@ -23,6 +23,14 @@ static IAudioBackend CreateBackend(Func<bool>? english = null)
 #endif
 }
 
+#if WIN32_DESKTOP
+if (args.Length != 0 && !args[0].StartsWith("--install-", StringComparison.Ordinal)) ParentConsole.Attach();
+#endif
+if (args.FirstOrDefault() is "--help" or "-h" or "help")
+{
+    Console.WriteLine(AudioService.Help);
+    return 0;
+}
 if (args.FirstOrDefault() == "--version")
 {
     string mode = System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported ? "JIT" : "NativeAOT";
@@ -127,24 +135,56 @@ if (args.FirstOrDefault() is "--install-vb-cable" or "--check-vb-cable")
     catch (Exception e) { Console.Error.WriteLine(e.Message); return (int)CableStatus.Failed; }
 }
 #endif
+bool serve = args.FirstOrDefault() == "serve";
+bool tui = args.FirstOrDefault() == "tui";
+if (!serve && !tui && args.Length > 0 && (!args[0].StartsWith('-') || args[0] == "--json"))
+{
+    bool json = args.Contains("--json");
+    var command = args.Where(x => x != "--json").ToArray();
+    if (json || command is not ["gui"]) return Terminal.Command(home, command, json);
+}
 Directory.CreateDirectory(home);
-using var instance = TryClaim(home);
-if (instance == null) return 0;
+using var instance = TryClaim(home, activate: false);
+if (instance == null)
+{
+    if (serve) { Console.Error.WriteLine("This profile already has a running service."); return 1; }
+    if (tui) return Terminal.RunAsync(home, CancellationToken.None).GetAwaiter().GetResult();
+    try
+    {
+        var activated = LocalControl.SendAsync(home, ["gui"], CancellationToken.None).GetAwaiter().GetResult();
+        if (activated.Ok) return 0;
+        Console.Error.WriteLine(Terminal.Plain(activated.Text));
+        return 1;
+    }
+    catch (IOException) { }
+#if LINUX_DESKTOP
+    if (LinuxDesktop.RequestActivation(Path.Combine(home, "instance.lock"))) return 0;
+#endif
+    Console.Error.WriteLine("This profile is already open. Check the system tray.");
+    return 1;
+}
 var profile = new Profile(home);
-using var engine = new RelayEngine(profile, CreateBackend(() => profile.Read.English));
+bool local = Environment.GetEnvironmentVariable("ARS_LOCAL_ONLY") == "1";
+using var engine = new RelayEngine(profile, CreateBackend(() => profile.Read.English), loopbackOnly: local);
 using var web = new WebAccess(engine);
 TrayIcon? tray = null;
-bool exiting = false;
+using var lifetime = new DesktopLifetime(serve, tui);
 StudioHost host = null!;
 host = new StudioHost(engine)
 {
-    MountWindow = Mount, Web = web.Set,
+    MountWindow = Mount, Web = web.Set, Background = serve,
+    Usb = command => UsbBridge.Command([command], profile.Read.Port, CancellationToken.None),
 #if MACOS_DESKTOP
     Prepare = MacPermissions.Prepare,
 #endif
 #if WIN32_DESKTOP
     Cable = CableInstaller.Create(profile, engine.Backend, allowDownload: true),
 #endif
+};
+var service = new AudioService(engine, web.Set)
+{
+    Activate = lifetime.Show, Shutdown = lifetime.Quit, Prepare = host.Prepare,
+    InstallCable = host.Cable == null ? null : () => host.Cable.InstallAsync(_ => { })
 };
 try
 {
@@ -159,14 +199,22 @@ try
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { engine.Report(e.Message); }
         }
 #endif
-        engine.Start();
-        if (profile.Read.Web && engine.Hosting) web.Set(true).GetAwaiter().GetResult();
+        service.StartAsync().GetAwaiter().GetResult();
     }
     catch (Exception e)
     {
         profile.Update(cfg=>cfg with { Web = false });
         engine.Report(e.Message);
     }
+    using var control = new LocalControl(service);
+    if (serve && args.Length > 1)
+    {
+        var reply = service.ExecuteAsync(args[1..], lifetime.Token).GetAwaiter().GetResult();
+        Console.WriteLine(Terminal.Plain(reply.Text));
+        if (!reply.Ok) return 1;
+    }
+    if ((serve || tui) && !lifetime.WaitForGui(home, service, out int code)) return code;
+    if (serve || tui || args.FirstOrDefault() == "gui") args = [];
 #if MACOS_DESKTOP
     // Let AwAUI's AppKit host choose Metal or the requested software backend.
     return AwAppBuilder.Create().ConfigureFonts(StudioApp.RegisterFallback).RunApplication(new StudioApp(host), args);
@@ -218,6 +266,13 @@ static void LogRenderer(UIHost ui, RenderBackend renderer, string platform)
 
 void Mount(Window win)
 {
+    lifetime.Mount(win);
+#if LINUX_DESKTOP
+    if (win.TryGetPlatformHandle() is { HandleDescriptor: "XID" })
+#endif
+        host.HoldShortcut = MicShortcut.Hold;
+    if (serve)
+        win.ClosingRequested += e => { if (!lifetime.Exiting) { e.Cancel = true; win.Hide(); } };
 #if LINUX_DESKTOP
     LinuxDesktop.Mount(host, win, instance.Name);
 #endif
@@ -242,29 +297,34 @@ void Mount(Window win)
         var menu = new NativeMenu();
         string L(string s) => profile.Read.English ? Words.En(s) : s;
         menu.Items.Add(new NativeMenuItem(L("打开传输台"),Show));
+        menu.Items.Add(new NativeMenuItem(L("切换麦克风静音"), () =>
+        {
+            if (!profile.Read.PushToTalk || !engine.Voice.Muted) engine.Voice.Mute();
+        }));
         menu.Items.Add(new NativeMenuItem(L("全部静音"),()=> engine.SetPaused(true)));
         menu.Items.Add(new NativeMenuItem(L("恢复声音"),()=> engine.SetPaused(false)));
         menu.Items.Add(new NativeMenuItem(L("断开全部连接"),()=> { foreach (var l in engine.Links) l.Disconnect(); }));
         menu.Items.Add(NativeMenuItem.Separator());
-        menu.Items.Add(new NativeMenuItem(L("退出"),()=> { exiting = true; win.Close(); }));
+        menu.Items.Add(new NativeMenuItem(L("退出"),lifetime.Quit));
         tray.Menu = menu;
         tray.IsVisible = true;
         host.TrayAvailable = true;
         win.ClosingRequested += e =>
         {
-            if (profile.Read.Tray && !exiting && !e.IsProgrammatic) { e.Cancel = true; win.Hide(); }
+            if (profile.Read.Tray && !lifetime.Exiting && !e.IsProgrammatic) { e.Cancel = true; win.Hide(); }
         };
     }
     catch (Exception e) { engine.Report("托盘不可用 · " + e.Message); }
 }
 
 
-static FileStream? TryClaim(string home)
+static FileStream? TryClaim(string home, bool activate = true)
 {
     string path = Path.Combine(home,"instance.lock");
     try { return new FileStream(path,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None); }
     catch (IOException) when (File.Exists(path))
     {
+        if (!activate) return null;
 #if LINUX_DESKTOP
         if (LinuxDesktop.RequestActivation(path)) return null;
 #endif

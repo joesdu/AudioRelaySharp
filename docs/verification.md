@@ -1,5 +1,43 @@
 # AudioRelaySharp verification · 验证记录
 
+## 0.6.0 Voice, routing and local control · 语音、路由与本地控制
+
+### Integration checks
+
+- Release builds of the .NET 11 and .NET 10 Compatible test suites ran with `TestMacInterop=true`, plus the browser audio and preference tests. The desktop smoke test ran both Linux x64 NativeAOT editions in isolated PipeWire sessions. Each paired two processes, controlled the session from a second terminal and passed duplex Opus 256/32 kbps audio. No physical sound card was needed.
+- Separate 0.3.5 and 0.6.0 engines exchanged Opus 128 over UDP and TCP, with each taking a turn as host. Duplex connections fell back to one quality and did not negotiate repair. Chromium used a synthetic microphone to run 128/10 kbps over WebRTC and 10/256, PCM/32 and 64/PCM over WSS. A simulated release with English and Chinese notes tested the update dialog, package selection and scrolling on narrow windows.
+- The Android x86_64 emulator tested TCP via ADB reverse, duplex 128/32, mic mute, permission prompts, the notification, Quick Settings tile, floating control, recording and playback, a host-confirmed sidetone fix, model download and offline import. This checks software paths. Physical headsets, actual mobile power consumption, acoustic quality, Windows audio drivers and macOS device permissions need real hardware validation.
+
+### Repeatable UDP loss test
+
+[RecoveryTests](../tests/Relay.Tests/RecoveryTests.cs) injects two isolated losses and a two-packet burst per 140 packets. It keeps the same loss schedule and RTT ramp across 14,000 5 ms audio frames. Frames too late to play count as misses. Repair packets are counted separately from media.
+
+| Mode | Playout target | Injected losses | Recovered | Misses | Repair packets |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Off | 10 ms | 400 | 0 | 400 | 0 |
+| Auto | 10 ms | 400 | 184 | 216 | 6,440 |
+| Auto, burst interleaving available | 25 ms | 400 | 368 | 32 | 4,292 |
+
+The comparison at 10 ms holds the playback budget fixed. The 25 ms case allows a wider repair group. More redundancy consumes bandwidth, and more buffering adds latency. Neither is a guarantee on actual Wi-Fi. The steady-state test also checks managed allocations.
+
+### Model validation and CPU cost
+
+The [optional reference check](build.md#服务终端与降噪测试) ran 32 deterministic steps per model against ONNX Runtime. Maximum absolute differences were 1.854 × 10⁻⁵ for GTCRN, 7.451 × 10⁻⁷ for DeepFilterNet 3 and 1.192 × 10⁻⁶ for DeepFilterNet 2. These are network-output checks, not perceptual quality scores.
+
+BenchmarkDotNet 0.15.8 on Linux x64, Intel Core Ultra 7 270K Plus. A warmed operation copied a 5 ms block of noisy synthetic speech at 48 kHz, ran the specified voice processing, then encoded and decoded it using native Opus at 32 kbps. Weights and workspaces were loaded before measurement. No managed allocation was measured per operation. Times below are means.
+
+| Processing | .NET 11.0.0 JIT, in-process | .NET 10.0.16 JIT, separate process |
+| --- | ---: | ---: |
+| Original | 16.50 µs | 16.51 µs |
+| Call | 17.82 µs | 17.68 µs |
+| Call + GTCRN | 75.00 µs | 76.84 µs |
+| Call + DeepFilterNet 3 | 176.50 µs | 175.68 µs |
+| Call + DeepFilterNet 2 | 176.89 µs | 175.71 µs |
+
+These are average CPU costs for one steady stream in a local harness. Model hops span multiple audio blocks. The means exclude startup, rendering, device I/O and network delay. NativeAOT, ARM devices, slow CPUs and several simultaneous streams may behave differently.
+
+以上数据来自本机测试。14,000 帧的注入测试中，10 ms 缓冲恢复了 400 个缺包中的 184 个，25 ms 缓冲恢复了 368 个，均有额外修复流量。模型对照检查数值一致性，表中的微秒数为处理一块音频的平均耗时。端到端延迟还包括算法窗口、音频设备和网络。Android 使用模拟器验证。
+
 ## 0.3.5 Touch and trackpad scrolling · 触屏与触控板滚动
 
 Both .NET 11 and .NET 10 passed 127 tests with the Mac interop fixture enabled. All 18 browser tests passed. The two Linux x64 NativeAOT builds passed all nine Opus bitrates and the local UDP audio check. Local packaging checks passed for the WebAssembly AOT player and the dual-ABI Android APK, including 16 KiB alignment.

@@ -17,6 +17,9 @@ public sealed class StudioHost(RelayEngine engine)
     public RelayEngine Engine => engine;
     public Func<bool, Task>? Web { get; init; }
     public Func<string, Task>? Prepare { get; init; }
+    public Func<bool, bool>? FloatingMic { get; init; }
+    public Func<VoiceControl, CancellationToken, Task>? HoldShortcut { get; set; }
+    public Func<string, Task<string>>? Usb { get; init; }
     public ICableSetup? Cable { get; init; }
     public Action<Window>? MountWindow { get; init; }
     public Action<Div>? BindCaption { get; set; }
@@ -24,6 +27,7 @@ public sealed class StudioHost(RelayEngine engine)
     public Action<bool>? ApplyDarkMode { get; init; }
     public Action? StopService { get; init; }
     public Func<string>? WebUrl { get; init; }
+    public bool Background { get; init; }
     public bool TrayAvailable { get; set; }
 }
 
@@ -99,6 +103,8 @@ public sealed partial class Studio(StudioHost host) : Component
                 else if (currentPopup.Length == 0) backButton.BackRequested += Back;
             }
             if (currentPopup == "stats") chartMeter = null;
+            ReleaseTalk();
+            if (currentPopup == "trial") StopTrial();
             currentPopup = value;
         }
     }
@@ -128,12 +134,18 @@ public sealed partial class Studio(StudioHost host) : Component
             if (CustomTitleBar) AttachTitleBar(win);
         }
         SetTheme();
+        if (C.MicHotkeys && !OperatingSystem.IsAndroid()) BindShortcut(true, false);
         motion.Mount(Root?.Host);
         backButton = Root?.Host?.Window.GetFeature<IBackButtonService>();
         RefreshDevices();
         var dispatcher = Root?.Host?.Dispatcher;
         updates = new UpdatePanel(C.Updates, value => Prefs.Update(c => c with { Updates = value }),
-            L, Invalidate, Platform, dispatcher);
+            L, Invalidate, Platform, dispatcher, automatic =>
+            {
+                if (popup.Length != 0 || Engine.Requests.Length > 0 || automatic && Engine.Links.Length > 0) return;
+                popup = "updates";
+                Invalidate();
+            });
         timer = new Timer(_ =>
         {
             if (dispatcher == null || Interlocked.Exchange(ref pending, 1) != 0) return;
@@ -143,7 +155,7 @@ public sealed partial class Studio(StudioHost host) : Component
                 if (Root == null) return;
                 var now = Environment.TickCount64;
                 if (volumeDraft != null && now - volumeChanged > 350) FlushVolume();
-                if (!motion.Visible) return;
+                if (!motion.Visible) { ReleaseTalk(); return; }
                 bool finishedScan = scanUntil != 0 && now >= scanUntil;
                 if (finishedScan) scanUntil = 0;
                 motion.SlowTick();
@@ -169,6 +181,7 @@ public sealed partial class Studio(StudioHost host) : Component
                 // runs independently, including while these values are constant.
                 var fingerprint = HashCode.Combine(request, Engine.Status, Engine.Hosting, C, NarrowLayout,
                     now < expires, LocalAddress, Engine.Paused);
+                fingerprint = HashCode.Combine(fingerprint, Engine.Voice.Muted, Engine.Voice.Warning, voiceProgress);
                 if (tab == 2) fingerprint = HashCode.Combine(fingerprint, PaletteColumns, ShortSettings);
                 foreach (var item in Engine.Radar?.Devices ?? [])
                     fingerprint = HashCode.Combine(fingerprint, item.Device, item.Sends, item.Receives);
@@ -176,7 +189,9 @@ public sealed partial class Studio(StudioHost host) : Component
                 {
                     var m = l.Stats;
                     fingerprint = HashCode.Combine(fingerprint, l, l.Connected, l.Name, l.Phase, l.PairingCode, l.Error);
-                    fingerprint = HashCode.Combine(fingerprint, l.Route, m, m.RemoteGain != 100);
+                    fingerprint = HashCode.Combine(fingerprint, l.Route, m, m.MicSource, m.MicSink, m.RepairNegotiated, l.RoutingRequested);
+                    // The CLI/TUI can adjust the same mixer while this window is open.
+                    fingerprint = HashCode.Combine(fingerprint, m.Volume, m.SendVolume, m.PeerGain, m.RemoteGain, m.Mute, m.MuteInput);
                 }
                 if (finishedScan || fingerprint != lastFingerprint || now - lastFullUpdate >= 30000)
                 {
@@ -211,6 +226,10 @@ public sealed partial class Studio(StudioHost host) : Component
 
     protected override void OnUnmount()
     {
+        ReleaseTalk();
+        UnbindShortcut();
+        StopTrial();
+        voiceJob?.Cancel();
         timer?.Dispose();
         updates?.Dispose();
         updates = null;
@@ -336,6 +355,7 @@ public sealed partial class Studio(StudioHost host) : Component
         mobile = NarrowLayout;
         var links = Engine.Links;
         var request = Engine.Requests.FirstOrDefault();
+        if (request != null || !C.PushToTalk || links.Length == 0 && popup != "voice") ReleaseTalk();
         var nav = D("nav", Nav("传输台", A.Activity, 0), Nav("音频路由", A.SlidersHorizontal, 1), Nav("设置", A.Settings, 2));
         var body = D("body");
         bool notifying = Environment.TickCount64 < expires;
@@ -351,6 +371,7 @@ public sealed partial class Studio(StudioHost host) : Component
             case 0:
                 if (updates?.Announcement(mobile) is { } update) body.Children.Add(update);
                 body.Children.Add(Hero(links));
+                body.Children.Add(Shortcuts());
                 foreach (var link in links) body.Children.Add(Session(link));
                 body.Children.Add(D(mobile ? "col" : "columns console", Peers(links), Quick(links)));
                 body.Children.Add(D("split wrap", D("row", I(A.ShieldCheck), T("本地直连 · 原生传输使用加密","quiet")),
@@ -366,6 +387,9 @@ public sealed partial class Studio(StudioHost host) : Component
         }
         Node? overlay = request != null ? Pair(request) : popup switch
         {
+            "scene" => SceneSheet(), "voice" => VoiceSheet(), "models" => ModelsSheet(),
+            "trial" => TrialSheet(), "equalizer" => EqualizerSheet(), "uplink" => UplinkSheet(),
+            "updates" => updates?.Dialog(CloseSheet),
             "stats" => StatsSheet(), "buffer" => BufferSheet(),
             "quality" => QualitySheet(), "modes" => ModeSheet(),
             "web" => WebSheet(), "connect" => ConnectSheet(), "route" => RouteSheet(),

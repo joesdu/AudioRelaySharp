@@ -8,6 +8,7 @@ Third-party components retain their own licenses. Notices for redistributed comp
 | --- | --- |
 | .NET 11 runtime, ASP.NET Core and .NET for Android | MIT and upstream notices. [Runtime](https://github.com/dotnet/runtime/tree/v11.0.0), [ASP.NET Core](https://github.com/dotnet/aspnetcore/tree/v11.0.0), [Android](https://github.com/dotnet/android) |
 | .NET 10 runtime and ASP.NET Core (Compatible) | MIT · [Runtime](https://github.com/dotnet/runtime/tree/v10.0.16) and [notices](licenses/dotnet10-NOTICES.txt) · [ASP.NET Core](https://github.com/dotnet/aspnetcore/tree/v10.0.16) and [notices](licenses/aspnetcore10-NOTICES.txt) |
+| System.Numerics.Tensors 10.0.11 | [MIT](licenses/dotnet-LICENSE.txt) · [NuGet](https://www.nuget.org/packages/System.Numerics.Tensors/10.0.11) · [source](https://github.com/dotnet/dotnet/tree/e2f47b0110ed922f21a1522da67279133ce28f32/src/runtime/src/libraries/System.Numerics.Tensors) · [notices](licenses/System.Numerics.Tensors-NOTICES.txt) |
 | AwAUI 0.3.28 | [MIT](licenses/AwAUI.txt) · [source](https://github.com/AwAUI/AwAUI/tree/v0.3.28) |
 | AwAUI.Arc.Core 0.3.11 | [MIT](licenses/AwA.Arc.txt) · [source](https://github.com/AwAUI/AwA.Arc/tree/v0.3.11) · [icon and upstream notices](licenses/AwA.Arc-NOTICES.md) |
 | UPX 5.3.1 (Windows and Linux application executables) | [License and special exception for packed programs](https://github.com/upx/upx/blob/v5.3.1/LICENSE) · [unmodified tool and source](https://github.com/upx/upx/releases/tag/v5.3.1). Use `upx -d` on a copy to decompress the executable. |
@@ -43,5 +44,14 @@ The Windows installer includes [Simplified Chinese messages for Inno Setup](http
 ## Optional Windows driver
 
 VB-CABLE is donationware by VB-Audio at [www.vb-cable.com](https://www.vb-cable.com/). All contributions are welcome. Please [donate or purchase a license](https://vb-audio.com/Services/licensing.htm) if it is useful. The default Windows archive includes an unchanged copy of the basic package under [VB-Audio's distribution conditions](https://vb-audio.com/Services/licensing.htm). Professional deployments can require additional licenses. See [the driver guide](docs/VB-CABLE.md). No driver is included in the source, Linux, Android or Web archives.
+
+## Optional speech enhancement models
+
+The project implements its own streaming inference in C#. No model weights are included in the installers or source archives. Users can download the following upstream files separately. See the respective projects for terms, papers and training details.
+
+- [GTCRN](https://github.com/Xiaobin-Rong/gtcrn/tree/502ebfab64da7c4a9af78dcb9c6ceef1ebb01c73), Rong et al., *GTCRN: A Speech Enhancement Model Requiring Ultralow Computational Resources*. The streaming ONNX file is provided by the GTCRN authors.
+- [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet/tree/7b14b895fe7fc42cab72b4a4c1e49c982bd6404b), Schröter et al. The DeepFilterNet2 and DeepFilterNet3 ONNX exports come from the project's [model directory](https://github.com/Rikorose/DeepFilterNet/tree/7b14b895fe7fc42cab72b4a4c1e49c982bd6404b/models).
+
+[VoiceModels.cs](src/Core/Voice/VoiceModels.cs) pins the file names, revisions, sizes and SHA-256 digests. ONNX Runtime and NumPy are optional development-time reference tools only.
 
 AudioRelaySharp is an independent project. It does not contain AudioRelay application code, assets or its protocol implementation.

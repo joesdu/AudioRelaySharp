@@ -25,7 +25,8 @@ public sealed partial class Studio
         popup = popup switch
         {
             "buffer" => "modes",
-            "modes" or "quality" => pickerParent,
+            "modes" or "quality" or "uplink" => pickerParent,
+            "models" or "equalizer" or "trial" => "voice",
             _ => ""
         };
         Invalidate();
@@ -52,13 +53,31 @@ public sealed partial class Studio
     Node QualityField(EncodingMode value, string? reason = null) =>
         Picker.Field("音频质量", value.Label(), () => OpenPicker("quality"), reason, I(A.Activity));
 
+    Node UplinkField(EncodingMode? value) =>
+        Picker.Field("双向发送音质", value?.Label() ?? "跟随接收", () => OpenPicker("uplink"), icon: I(A.ArrowUp));
+
+    Node UplinkSheet()
+    {
+        var current = PickerRoute is { } route ? route.Uplink : C.Uplink;
+        void Select(EncodingMode? mode) => Do(() =>
+        {
+            if (pickerParent == "connect") connecting = connecting! with { Uplink = mode };
+            else if (pickerParent == "route") custom = custom! with { Uplink = mode };
+            else Prefs.Update(c => c with { Uplink = mode });
+            popup = pickerParent;
+        });
+        return Sheet("双向发送音质", T("只在双向传输时生效。发送语音可选 32 kbps，接收音乐仍用高音质。旧版接收端会共用音质。", "quiet"),
+            Picker.Option("跟随接收", "两端使用相同的音质", null, current == null, () => Select(null)),
+            Picker.Quality(current, mode => Select(mode)));
+    }
+
     Node BufferField(PlaybackBuffer value, string? reason = null) =>
         Picker.Field("播放缓冲", Picker.Summary(value), () => OpenPicker("modes"), reason, I(A.SlidersHorizontal));
 
     Node QualitySheet()
     {
         var current = PickerRoute?.Codec ?? C.Codec;
-        return Sheet("音频质量", T("Opus 为目标码率。发起连接的一端选择音质，双向共用。","quiet"),
+        return Sheet("音频质量", T("发起连接的一端选择音质。双向传输时可单独设置发送音质。","quiet"),
             pickerParent != "connect" && Engine.Links.Any(l => l.Connected) ? T("音质更改将在下次连接时生效。","tiny") : null,
             Picker.Quality(current, SetQuality));
     }
@@ -119,8 +138,14 @@ public sealed partial class Studio
                 showHint: bufferReason != qualityReason),
             Line(),
             Picker.Field("音频质量", quality, () => OpenPicker("quality"), qualityReason, I(A.Activity)),
+            qualityReason == null && (cfg.Defaults(false) is { Send: true, Receive: true } ||
+                streams.Any(l => !l.Incoming && l.Route is { Send: true, Receive: true })) ? UplinkField(cfg.Uplink) : null,
             D("split", T("传输协议","strong"),T(state.HasNative ? "下次连接生效" : "由浏览器协商", "quiet")),
             Tabs(["自动", "UDP", "TCP"], (int)cfg.Transport, i => Update(c => c with { Transport = (TransportMode)i }), state.HasNative),
-            T(detail,"tiny"));
+            T(detail,"tiny"),
+            state.HasNative && cfg.Transport != TransportMode.Tcp ? D("col",
+                D("split", T("UDP 丢包修复", "strong"), T("下次连接生效", "quiet")),
+                Tabs(["自动", "关闭", "开启"], (int)cfg.Repair, i => Update(c => c with { Repair = (RepairMode)i })),
+                T("自动模式根据丢包添加修复包，遇到拥塞时暂停。需要双方支持。", "tiny")) : null);
     }
 }

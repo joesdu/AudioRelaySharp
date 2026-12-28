@@ -269,6 +269,8 @@ def verify(path, complete=False):
                 require(data[prefix + f.relative_to(ROOT).as_posix()] == f.read_bytes(), f"Outdated source {f}")
             return None
         if path.name.startswith(NAME + "-win-"):
+            require(b'"%~dp0AudioRelaySharp.exe" %*' in data.get(prefix + "ars.cmd", b""),
+                    "Missing terminal launcher")
             for name in ("AudioRelaySharp.exe", "datachannel.dll"):
                 check_pe(data[prefix+name], 0xaa64 if arch == "arm64" else 0x8664)
             packed = data[prefix + "AudioRelaySharp.exe"]

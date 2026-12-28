@@ -11,17 +11,42 @@ namespace Relay;
 
 public sealed record Target(string Address, int Port, string Name, string Id = "")
 {
-    public string Key => $"{Address}:{Port}";
+    public string Key => Address.Contains(':') ? $"[{Address}]:{Port}" : $"{Address}:{Port}";
+
     public static Target Parse(string address)
     {
-        var a = address.Trim().Split(':');
-        if (a.Length > 2 || !IPAddress.TryParse(a[0], out var ip) || ip.AddressFamily != AddressFamily.InterNetwork
-            || ip.ToString() != a[0] || ip.GetAddressBytes()[0] is 0 or >= 224)
-            throw new FormatException("请输入有效的 IPv4 地址，可附加端口");
+        const string invalid = "请输入有效的 IPv4 或 IPv6 地址，可附加端口";
+        var value = address.Trim().AsSpan();
+        ReadOnlySpan<char> portText = default;
+        bool brackets = value.StartsWith("[");
+        if (brackets)
+        {
+            int end = value.IndexOf(']');
+            if (end <= 1) throw new FormatException(invalid);
+            portText = value[(end + 1)..];
+            value = value[1..end];
+        }
+        else if (value.IndexOf(':') is int split && split >= 0 && split == value.LastIndexOf(':'))
+        {
+            portText = value[split..];
+            value = value[..split];
+        }
+        if (!IPAddress.TryParse(value, out var ip) || !Usable(ip)) throw new FormatException(invalid);
+        if (ip.AddressFamily == AddressFamily.InterNetwork && (brackets || !value.SequenceEqual(ip.ToString())))
+            throw new FormatException(invalid);
         int port = Config.DefaultPort;
-        if (a.Length == 2 && (!int.TryParse(a[1], out port) || port is <= 0 or > 65535))
+        if (!portText.IsEmpty && (portText[0] != ':' || !int.TryParse(portText[1..],
+            System.Globalization.NumberStyles.None, null, out port) || port is <= 0 or > 65535))
             throw new FormatException("端口应为 1 到 65535");
         return new Target(ip.ToString(), port, ip.ToString());
+    }
+
+    internal static bool Usable(IPAddress ip)
+    {
+        if (ip.AddressFamily == AddressFamily.InterNetwork)
+            return ip.GetAddressBytes()[0] is > 0 and < 224;
+        return !ip.Equals(IPAddress.IPv6Any) && !ip.IsIPv6Multicast && !ip.IsIPv4MappedToIPv6 &&
+            (!ip.IsIPv6LinkLocal || ip.ScopeId > 0);
     }
 }
 
@@ -42,6 +67,10 @@ public sealed record Config
     public string Theme { get; init; } = "mint";
     public bool ReduceMotion { get; init; }
     public bool AudioFocus { get; init; }
+    public VoiceOptions Voice { get; init; }
+    public bool PushToTalk { get; init; }
+    public bool MicHotkeys { get; init; }
+    public bool FloatingMic { get; init; }
     public bool VoiceProcessing { get; init; }
     public bool LowLatency { get; init; } = true;
     public bool English { get; init; }
@@ -52,6 +81,8 @@ public sealed record Config
     public string ClientSource { get; init; } = "off";
     public string ClientSink { get; init; } = "default";
     public EncodingMode Codec { get; init; } = AudioQuality.Default;
+    public EncodingMode? Uplink { get; init; }
+    public RepairMode Repair { get; init; }
     public TransportMode Transport { get; init; }
     public int BufferMs { get; init; } = PlaybackBuffer.LowLatencyMs;
     public bool CustomBuffer { get; init; }
@@ -61,7 +92,7 @@ public sealed record Config
     public Dictionary<string, Route> Routes { get; init; } = new();
 
     public Route Defaults(bool incoming) => new(incoming ? HostSource : ClientSource,
-        incoming ? HostSink : ClientSink, Codec, BufferMs) { CustomBuffer = CustomBuffer };
+        incoming ? HostSink : ClientSink, Codec, BufferMs) { CustomBuffer = CustomBuffer, Uplink = Uplink };
 
     public Route Preferred(string identity, bool incoming) =>
         Routes.GetValueOrDefault(identity) ?? Defaults(incoming);
@@ -78,8 +109,9 @@ public sealed record Config
     {
         static bool DeviceId(string? s) => s is { Length: > 0 and <= 1024 } && !s.Any(char.IsControl);
         static bool RouteValid(Route r) => r != null && DeviceId(r.Source) && DeviceId(r.Sink) &&
-            Enum.IsDefined(r.Codec) && r.BufferMs is >= 0 and <= 200;
+            Enum.IsDefined(r.Codec) && (r.Uplink == null || Enum.IsDefined(r.Uplink.Value)) && r.BufferMs is >= 0 and <= 200;
         if (Port is < 1 or > 65535 || Name == null || Saved is not {Length: <= 16} || Trusted is not { Length: <= 128 } ||
+            !Voice.Valid() || !Enum.IsDefined(Repair) || (Uplink.HasValue && !Enum.IsDefined(Uplink.Value)) ||
             !Enum.IsDefined(Codec) || !Enum.IsDefined(Transport) || Routes == null ||
             BufferMs is < 0 or > 200 || Volume is < 0 or > 150 ||
             !DeviceId(ClientSink) || !DeviceId(HostSink) || !DeviceId(ClientSource) || !DeviceId(HostSource))
@@ -87,7 +119,7 @@ public sealed record Config
         return Routes.All(p => Fingerprint(p.Key) && RouteValid(p.Value)) &&
             Trusted.All(t => t is { Length: >= 65 and <= 2200 } && Fingerprint(t[..64])) &&
             Saved.All(t => t != null && t.Name != null && t.Port is > 0 and <= 65535 && Fingerprint(t.Id) &&
-                IPAddress.TryParse(t.Address, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork);
+                IPAddress.TryParse(t.Address, out var ip) && Target.Usable(ip));
     }
 
     internal static bool Fingerprint(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigit);
@@ -100,6 +132,7 @@ public sealed class Profile
     Config config;
     public Config Read => Volatile.Read(ref config);
     public X509Certificate2 Certificate { get; }
+    public string DirectoryPath => Path.GetDirectoryName(file)!;
     public string Id { get; }
 
     public Profile(string directory)
@@ -250,9 +283,9 @@ public static class Lan
 
 internal sealed record Hello(string Name, bool Send, bool Receive, int Port, EncodingMode Codec, string Nonce,
     byte[]? PublicKey = null, byte[]? Proof = null, TransportMode Transport = TransportMode.Auto,
-    EncodingMode[]? Encodings = null);
+    EncodingMode[]? Encodings = null, bool Repair = false, bool DuplexRates = false, EncodingMode? Uplink = null, bool? Mic = null, bool RoutingHelp = false);
 internal sealed record Welcome(long Session, byte[] Keys);
-internal sealed record Offer(bool Send, bool Receive);
+internal sealed record Offer(bool Send, bool Receive, bool? Mic = null);
 internal sealed record Advert(string Name, int Port, string Id, bool Send, bool Receive);
 
 [JsonSerializable(typeof(Config))]

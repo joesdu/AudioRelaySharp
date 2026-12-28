@@ -15,7 +15,20 @@ internal sealed class UdpMedia : IDisposable
     readonly long session;
     readonly bool server;
     readonly Meter meter;
-    readonly byte[] wire = new byte[DatagramCipher.Max], plain = new byte[Audio.Bytes];
+    readonly byte[] wire = new byte[DatagramCipher.Max], plain = new byte[Recovery.Capacity];
+    readonly RecoveryWriter? writer;
+    readonly RecoveryReader? reader;
+    readonly RecoveryPolicy? policy;
+    readonly PathFeedback? reports;
+    public bool Reports => reports != null;
+    public long Feedback() => reports!.Sample();
+    public void Observe(long report)
+    {
+        if (policy == null) return;
+        meter.RepairGroup = policy.Observe(report, meter.Rtt);
+        meter.Congested = policy.Congested;
+        meter.Interleaved = policy.Interleave;
+    }
     readonly Lock gate = new();
     readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly IPEndPoint peer;
@@ -26,7 +39,8 @@ internal sealed class UdpMedia : IDisposable
     public bool Expired(long now) => ready.Task.IsCompletedSuccessfully &&
         now - Volatile.Read(ref lastReply) > 5000;
 
-    public UdpMedia(Socket socket, IPEndPoint remote, long id, byte[] material, bool server, Meter meter)
+    public UdpMedia(Socket socket, IPEndPoint remote, long id, byte[] material, bool server, Meter meter,
+        RepairMode repair = RepairMode.Off, Route? route = null)
     {
         this.socket = socket;
         peer = remote;
@@ -34,6 +48,19 @@ internal sealed class UdpMedia : IDisposable
         this.meter = meter;
         this.server = server;
         session = id;
+        if (repair != RepairMode.Off && route != null)
+        {
+            if (route.Send)
+            {
+                writer = new RecoveryWriter(Transmit);
+                policy = new RecoveryPolicy(repair, route.Transmit.PacketMs());
+            }
+            if (route.Receive)
+            {
+                reports = new PathFeedback(meter);
+                reader = new RecoveryReader(meter.Queue, reports);
+            }
+        }
         tx = new DatagramCipher(server ? material[..32] : material[32..], id);
         rx = new DatagramCipher(server ? material[32..] : material[..32], id);
         byte[] request = HMACSHA256.HashData(material, "ARS1 UDP probe"u8);
@@ -80,6 +107,12 @@ internal sealed class UdpMedia : IDisposable
 
     public void Send(ReadOnlySpan<byte> packet)
     {
+        if (writer == null) Transmit(packet);
+        else if (writer.Write(packet, meter.RepairGroup, meter.Interleaved)) meter.ParitySent++;
+    }
+
+    void Transmit(ReadOnlySpan<byte> packet)
+    {
         int n = tx.Seal(packet, wire);
         try { socket.SendTo(wire.AsSpan(0, n), SocketFlags.None, remote); }
         catch (SocketException ex) when (ex.SocketErrorCode is SocketError.NoBufferSpaceAvailable or
@@ -110,7 +143,16 @@ internal sealed class UdpMedia : IDisposable
             if (!Listening || !remote.Equals(sender)) return;
             long index = rx.Open(packet, plain);
             if (index < 0) return;
-            meter.Queue.Push(index, plain.AsSpan(0, packet.Length - 32));
+            var body = plain.AsSpan(0, packet.Length - 32);
+            if (reader != null)
+            {
+                if (!reader.Read(body)) return;
+            }
+            else
+            {
+                if (body.Length > Audio.Bytes) return;
+                meter.Queue.Push(index, body);
+            }
             meter.Received++;
             meter.LastAudio = Environment.TickCount64;
         }
