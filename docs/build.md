@@ -13,7 +13,9 @@ dotnet run --project src/Desktop
 
 开发运行使用常规 .NET 构建。发布脚本对 Windows、Linux、macOS、Android 使用项目中启用的 `PublishAot`，Web 使用 `RunAOTCompilation`。所有版本都不要求终端用户另装 .NET。不要把浏览器的 WebAssembly AOT 与原生平台的 NativeAOT 混为同一工具链。[.NET WebAssembly 构建工具](https://learn.microsoft.com/aspnet/core/blazor/webassembly-build-tools-and-aot)和 [Native AOT 部署](https://learn.microsoft.com/dotnet/core/deploying/native-aot/)分别介绍两者。
 
-依赖版本固定在各项目和 `Directory.Build.props`。当前使用 NuGet 正式版 AwAUI 0.3.21 和 AwAUI.Arc.Core 0.3.9。若要验证上游新修复，可将成套 AwAUI 包发布到本地 NuGet 源并覆盖 `AwVersion`，同时核对 Arc 版本，重新验证两种 Linux 后端和移动端。
+依赖版本固定在各项目和 `Directory.Build.props`。当前使用 NuGet 正式版 AwAUI 0.3.28 和 AwAUI.Arc.Core 0.3.11。若要验证上游新修复，可将成套 AwAUI 包发布到本地 NuGet 源并覆盖 `AwVersion`，同时核对 Arc 版本，重新验证两种 Linux 后端和移动端。
+
+AwAUI.UI 0.3.28 自带的组件生成器要求 Roslyn 5.12，.NET 10 SDK 使用 Roslyn 5.9。仅在 Compatible 构建中通过 `AwAUIEnableGenerators` 关闭该生成器。当前根组件 `Studio` 没有需要比较和复制的组件属性，沿用基类默认实现即可。新增带属性的组件或升级框架时，需复核此设置。
 
 ## 生成可分发包
 

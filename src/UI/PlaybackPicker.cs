@@ -21,8 +21,8 @@ public sealed class PlaybackPicker(Func<string, string> translate)
             reason == null ? "selectfield" : "selectfield unavailable",
             reason == null ? open : null,
             icon,
-            T(title, "strong grow"),
-            T(value, "selection"),
+            T(title, "strong"),
+            T(value, "selection grow"),
             reason == null ? D("chevron") : null);
         button.Disabled = reason != null;
         button.AriaLabel = translate(title) + " · " + translate(value) + (reason == null ? "" : " · " + translate(reason));

@@ -1,5 +1,15 @@
 # AudioRelaySharp verification · 验证记录
 
+## 0.3.5 Touch and trackpad scrolling · 触屏与触控板滚动
+
+Both .NET 11 and .NET 10 passed 127 tests with the Mac interop fixture enabled. All 18 browser tests passed. The two Linux x64 NativeAOT builds passed all nine Opus bitrates and the local UDP audio check. Local packaging checks passed for the WebAssembly AOT player and the dual-ABI Android APK, including 16 KiB alignment.
+
+An AwAUI headless window rendered the actual `Studio` screen at 390 × 520. A local probe sent touch drags, precise trackpad events and wheel notches at both ends of the list. Overpan, Elastic and Stretch returned to the boundary on .NET 11. The .NET 10 Compatible build also passed Overpan. Stretch kept the logical offset at the boundary. Ordinary wheel input never bounced. **Reduce motion** disabled overscroll and preserved in-range scrolling.
+
+以上滚动测试使用模拟输入，覆盖主界面列表的顶部、底部及「减少动态效果」开关。测试没有测量真机触控延迟或帧率。
+
+On an Android 17 x86_64 emulator with 16 KiB pages, the app opened the buffer picker and switched from Movies & games (10 ms) to Music (100 ms). In Chromium, the WebAssembly player loaded at 390 × 760 with Brotli and 1060 × 872 without compression. The buffer and quality values stayed inside their rows on initial load and after changing languages at 320 and 390 pixels wide.
+
 ## 0.3.4 Streaming overhead and playback diagnostics · 传输开销与播放诊断
 
 The .NET 11 and .NET 10 suites each passed 127 tests with the Mac interop fixture enabled. All 18 browser tests passed. Local pre-release measurements used 48 kHz synthetic audio and the default 128 kbps Opus mode unless specified. The comparison build was [0.3.3](https://github.com/mysteriousmy/AudioRelaySharp/tree/81706739c60841cbcf50718653153cfd93226a85). Each row has a different scope. Allocation counts measure managed allocations, not resident memory. Thread switches do not measure battery life.

@@ -68,7 +68,7 @@ Windows、Linux 和 Android 通过 `src/Native/VulkanFirstRenderer.cs` 共用选
 
 Windows 直接使用 [AwAUI 的 Vulkan 渲染目标](https://github.com/AwAUI/AwAUI/pull/159)。窗口绘制权、帧提交通知和回退时的清理由框架管理，应用不再重复通知。X11 的按钮和双击都调用 `Window.ToggleMaximize()`，由[框架同时请求水平和垂直最大化](https://github.com/AwAUI/AwAUI/pull/158)。应用等指针移动后才开始拖动，以免 Xfwm4 提前接管第二次点击。
 
-Linux 通过 [`UseClientSideWindowDecorations()`](https://github.com/AwAUI/AwAUI/issues/162) 声明应用自行绘制标题栏，由 AwAUI 0.3.21 创建并释放平台后端。即使合成器没有提供服务端窗口装饰，自动模式也优先连接原生 Wayland。连接不可用时可回退到 X11，显式指定的 `AWAUI_LINUX_BACKEND` 仍优先。
+Linux 通过 [`UseClientSideWindowDecorations()`](https://github.com/AwAUI/AwAUI/issues/162) 声明应用自行绘制标题栏，由 AwAUI 创建并释放平台后端。即使合成器没有提供服务端窗口装饰，自动模式也优先连接原生 Wayland。连接不可用时可回退到 X11，显式指定的 `AWAUI_LINUX_BACKEND` 仍优先。
 
 Vulkan 初始化失败时释放未使用的渲染目标和设备，Windows 尝试 Direct3D 11，Linux 和 Android 真机尝试 OpenGL ES。平台后端也无法启用 GPU，或已启用的 Vulkan 设备在运行中丢失时，由 AwAUI 切换到软件渲染。桌面端的手动选择见[构建说明](build.md)。
 

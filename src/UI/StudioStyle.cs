@@ -282,6 +282,7 @@ public static class StudioStyle
             .FontSize(14f).TextAlignLeft().Cursor(CssCursor.Pointer).Transition(interactiveEase);
         b.Rule(".selectfield .icon").Width(16f).Height(16f);
         b.Rule(".selection").FontWeight(600).FontSize(13f).WhiteSpaceNoWrap().Transition("color 240ms ease-out");
+        b.Rule(".selectfield .selection").TextAlignRight();
         b.Rule(".chevron").Width(8f).Height(8f).BorderTopWidth(1.6f).BorderRightWidth(1.6f)
             .Margin(new CssEdgeInsets(0f, 3f, 0f, 1f)).Rotate(45f).Transition(interactiveEase);
         b.Rule(".selectfield:hover .chevron").Translate(2f, 0f).Rotate(45f);
