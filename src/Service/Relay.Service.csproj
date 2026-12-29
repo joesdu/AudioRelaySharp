@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Core/Relay.Core.csproj" />
+    <InternalsVisibleTo Include="Relay.Tests" />
+  </ItemGroup>
+</Project>

@@ -183,13 +183,13 @@ public sealed class CableTests
         attempts = 0;
         WasapiError.RetryOpen(() => { attempts++; throw busy; }, _ => true);
         Assert.AreEqual(1, attempts);
-        foreach (var failure in new[] { busy, new WasapiError(WasapiError.InUse, "GetBuffer"),
+        foreach (var failure in new[] { busy, new WasapiError(WasapiError.InUse, "GetMixFormat"), new WasapiError(WasapiError.InUse, "GetBuffer"),
                      new WasapiError(unchecked((int)0x88890008), "Initialize") })
         {
             attempts = 0;
             Assert.AreSame(failure, Assert.ThrowsExactly<WasapiError>(() =>
                 WasapiError.RetryOpen(() => { attempts++; throw failure; }, _ => false)));
-            Assert.AreEqual(failure == busy ? 4 : 1, attempts);
+            Assert.AreEqual(failure.Opening && failure.HResult == WasapiError.InUse ? 4 : 1, attempts);
         }
         StringAssert.Contains(busy.Describe(input.Name, false), "CABLE Input");
         StringAssert.Contains(busy.Describe(input.Name, false), "占用");

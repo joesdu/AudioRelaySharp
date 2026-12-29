@@ -1,4 +1,5 @@
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Relay;
@@ -10,6 +11,64 @@ public sealed class UpdateTests
 {
     const long Now = 1798160000;
     static readonly Version installed = new(0, 3, 9);
+
+    [TestMethod]
+    public void ExactPackageNamesFollowTheReleaseMatrixAndCpuEdition()
+    {
+        static void Check(PackageKind kind, Architecture cpu, bool compat, string expected) =>
+            Assert.AreEqual(expected, new PackageTarget(kind, cpu, compat).Name(new(1, 2, 3)));
+        Check(PackageKind.Setup, Architecture.Arm64, true, "AudioRelaySharp-1.2.3-win-arm64-compatible-setup.exe");
+        Check(PackageKind.Portable, Architecture.X64, false, "AudioRelaySharp-1.2.3-win-x64.zip");
+        Check(PackageKind.AppImage, Architecture.Arm64, true, "AudioRelaySharp-1.2.3-linux-arm64-compatible.AppImage");
+        Check(PackageKind.Deb, Architecture.X64, false, "AudioRelaySharp-1.2.3-linux-x64.deb");
+        Check(PackageKind.Archive, Architecture.Arm64, false, "AudioRelaySharp-1.2.3-linux-arm64.tar.gz");
+        Check(PackageKind.Arch, Architecture.Arm64, true, "audiorelaysharp-compatible-bin-1.2.3-1-aarch64.pkg.tar.zst");
+        Check(PackageKind.Mac, Architecture.Arm64, false, "AudioRelaySharp-1.2.3-osx-universal.dmg");
+        Check(PackageKind.Android, Architecture.X64, false, "AudioRelaySharp-1.2.3-android.apk");
+        Check(PackageKind.Web, Architecture.Wasm, false, "AudioRelaySharp-1.2.3-web.zip");
+        Assert.IsNull(new PackageTarget(PackageKind.Deb, Architecture.Arm, false).Name(installed));
+        Assert.IsNull(new PackageTarget(PackageKind.Unknown, Architecture.X64, false).Name(installed));
+    }
+
+    [TestMethod]
+    public void DisplaysLocalizedHighlightsAndMatchesOnlyUploadedAssets()
+    {
+        var package = new PackageTarget(PackageKind.Setup, Architecture.Arm64, true);
+        var result = ReleaseUpdates.Parse("""
+            {"draft":false,"prerelease":false,"tag_name":"v0.6.0",
+            "body":"## Changes\n- **Voice** with [tutorial](https://example.invalid/evil)\n- `CLI`\n- **降噪**与[指南](https://example.invalid/)\n### Downloads\n- Table",
+            "assets":[null,{"name":"AudioRelaySharp-0.6.0-win-arm64-setup.exe","state":"uploaded"},
+            {"name":"AudioRelaySharp-0.6.0-win-arm64-compatible-setup.exe","state":"uploaded","browser_download_url":"https://example.invalid/"}]}
+            """u8.ToArray(), package);
+        Assert.AreEqual("Voice with tutorial\nCLI", result.NotesEnglish);
+        Assert.AreEqual("降噪与指南", result.Notes);
+        Assert.AreEqual("AudioRelaySharp-0.6.0-win-arm64-compatible-setup.exe", result.Asset);
+        var settings = new UpdateSettings().Record(result, Now);
+        Assert.AreEqual(result.NotesEnglish, settings.NotesEnglish);
+        Assert.AreEqual(result.Notes, settings.Notes);
+        Assert.AreEqual(result.Asset, settings.Asset);
+        var missing = ReleaseUpdates.Parse("""
+            {"draft":false,"prerelease":false,"tag_name":"v0.6.0",
+            "assets":[{"name":"AudioRelaySharp-0.6.0-win-arm64-compatible-setup.exe","state":"new"}]}
+            """u8.ToArray(), package);
+        Assert.IsNull(missing.Asset);
+        Assert.IsNull(ReleaseUpdates.Package("0.6.0", "https://example.invalid/evil"));
+        Assert.IsNull(ReleaseUpdates.Package("0.6.0", "../evil"));
+        var local = PackageTarget.Current().Name(new(0, 6, 0));
+        Assert.IsNotNull(local);
+        Assert.AreEqual("https://github.com/mysteriousmy/AudioRelaySharp/releases/download/v0.6.0/" + local,
+            ReleaseUpdates.Package("0.6.0", local)?.AbsoluteUri);
+        Assert.IsNull(ReleaseUpdates.Package("0.6.1", local));
+    }
+
+    [TestMethod]
+    public void LongReleaseTextNeverOverflowsTheSavedSummary()
+    {
+        var (zh, en) = ReleaseUpdates.Highlights(string.Concat(Enumerable.Repeat("- \u202E" + new string('z', 300) + "\n", 18)));
+        Assert.IsNull(zh);
+        Assert.AreEqual(6 * 240 + 5, en?.Length);
+        Assert.IsFalse(en!.Contains('\u202e'));
+    }
 
     [TestMethod]
     public void OnlyANewerStableVersionIsAnnounced()

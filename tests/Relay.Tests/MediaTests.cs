@@ -380,7 +380,9 @@ public class MediaTests
     {
         Assert.AreEqual(24832, Target.Parse("192.168.1.2").Port);
         Assert.AreEqual("127.0.0.1:1", Target.Parse("127.0.0.1:1").Key);
-        foreach (string bad in new[] { "123", "0x7f000001", "127.0.1", "0.0.0.0", "239.0.0.1", "bad", "1.2.3.4:0", "1.2.3.4:65536" })
+        Assert.AreEqual("[::1]:24832", Target.Parse("::1").Key);
+        Assert.AreEqual("[2001:db8::a]:1", Target.Parse("[2001:db8::a]:1").Key);
+        foreach (string bad in new[] { "[::]", "ff02::1", "[::1]bad", "[::1]:0", "fe80::7", "[127.0.0.1]", "123", "0x7f000001", "127.0.1", "0.0.0.0", "239.0.0.1", "bad", "1.2.3.4:0", "1.2.3.4:65536" })
             Assert.Throws<FormatException>(() => Target.Parse(bad));
     }
 }

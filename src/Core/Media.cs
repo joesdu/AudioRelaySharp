@@ -8,7 +8,7 @@ namespace Relay;
 public sealed class DatagramCipher(byte[] key, long session) : IDisposable
 {
     const int Header = 16, Tag = 16;
-    public const int Max = Audio.Bytes + Header + Tag;
+    public const int Max = Recovery.Capacity + Header + Tag;
     readonly AesGcm cipher = new(key, Tag);
     long sequence, highest = -1;
     ulong seen;
@@ -24,7 +24,8 @@ public sealed class DatagramCipher(byte[] key, long session) : IDisposable
 
     public long Open(ReadOnlySpan<byte> wire, Span<byte> output)
     {
-        if (wire.Length is <= Header + Tag or > Max || BinaryPrimitives.ReadInt64LittleEndian(wire) != session) return -1;
+        if (wire.Length is <= Header + Tag or > Max || wire.Length - Header - Tag > output.Length ||
+            BinaryPrimitives.ReadInt64LittleEndian(wire) != session) return -1;
         long seq = BinaryPrimitives.ReadInt64LittleEndian(wire[8..]);
         if (seq < 0 || seq > long.MaxValue / 2 || seq <= highest - 64 ||
             (seq <= highest && (seen & (1UL << (int)(highest - seq))) != 0)) return -1;
@@ -47,6 +48,11 @@ public sealed class DatagramCipher(byte[] key, long session) : IDisposable
 
 public record Route(string Source, string Sink, EncodingMode Codec, int BufferMs)
 {
+    // The connecting peer chooses both rates. Codec is the local receive
+    // format on a live duplex route. A null override preserves legacy symmetry.
+    public EncodingMode? Uplink { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public EncodingMode Transmit => Send && Receive ? Uplink ?? Codec : Codec;
     public bool CustomBuffer { get; init; }
     public bool Send => Source != "off";
     public bool Receive => Sink != "off";
@@ -85,9 +91,16 @@ public sealed class Meter(EncodingMode mode = EncodingMode.Pcm)
     public volatile int Rtt, Bitrate, BufferMs;
     public volatile string Transport = "", CodecBackend = "";
     public volatile bool Paused;
+    public volatile bool MicMuted, MicSource, MicSink;
+    internal volatile bool Previewing;
+    internal Recording? Recording;
+    internal volatile VoiceProcessor? InputProcessor, OutputProcessor;
+    public bool Speaking => InputProcessor?.Speaking == true || OutputProcessor?.Speaking == true;
     // Remote adjustments are per stream and can only attenuate local playback.
     public volatile int RemoteGain = 100;
-    public long Sent, Received, LastAudio, Errors;
+    public long Sent, Received, LastAudio, Errors, ParitySent, Stale, WireLoss;
+    public volatile int RepairGroup;
+    public volatile bool RepairNegotiated, Congested, Interleaved;
     public Playout Queue => Volatile.Read(ref queue) ?? LazyInitializer.EnsureInitialized(ref queue, () => new Playout(mode));
     public AudioRing Capture => LazyInitializer.EnsureInitialized(ref capture, static () => new AudioRing());
     public AudioRing Playback => LazyInitializer.EnsureInitialized(ref playback, static () => new AudioRing());
@@ -157,7 +170,7 @@ public sealed class MediaPump : IDisposable
     {
         try
         {
-            using var enc = route.Send ? new PacketCodec(route.Codec, true) : null;
+            using var enc = route.Send ? new PacketCodec(route.Transmit, true) : null;
             using var dec = route.Receive ? new PacketCodec(route.Codec, false) : null;
             meter.CodecBackend = enc?.Backend ?? dec?.Backend ?? "";
             var input = route.Send ? meter.Capture : null;
@@ -165,7 +178,8 @@ public sealed class MediaPump : IDisposable
             var queue = route.Receive ? meter.Queue : null;
             int packetMs = route.Codec.PacketMs();
             int packetSamples = route.Codec.PacketSamples();
-            Span<short> samples = stackalloc short[packetSamples];
+            int sendSamples = route.Transmit.PacketSamples();
+            Span<short> scratch = stackalloc short[Math.Max(packetSamples, sendSamples)];
             // 3000 ppm correction can add up to three stereo frames at 20 ms.
             Span<short> adjusted = stackalloc short[packetSamples + 8 + Audio.Samples];
             Span<byte> packet = stackalloc byte[Audio.Bytes];
@@ -177,10 +191,17 @@ public sealed class MediaPump : IDisposable
             {
                 bool busy = false;
                 long received = queue == null ? 0 : Volatile.Read(ref queue.Received);
-                if (enc != null && input != null && input.Count >= packetSamples)
+                if (enc != null && input != null && input.Count >= sendSamples)
                 {
-                    input.Read(samples, Math.Max(Audio.Samples * 10, input.WriteSize + packetSamples * 2));
-                    Audio.Gain(samples, meter.MuteInput || meter.Paused ? 0 : meter.SendVolume);
+                    var samples = scratch[..sendSamples];
+                    // Keep enough room for one full device callback even when
+                    // draining stale capture after a network stall.
+                    int limit = Audio.Samples * (meter.Congested ? 4 : 8);
+                    input.Read(samples, Math.Max(limit, input.WriteSize + sendSamples * 2));
+                    bool silent = meter.Previewing || meter.MuteInput || meter.Paused || meter.MicSource && meter.MicMuted;
+                    if (silent) meter.InputProcessor?.Silence();
+                    else meter.InputProcessor?.Process(samples);
+                    Audio.Gain(samples, silent ? 0 : meter.SendVolume);
                     meter.Input = Math.Max(Audio.Peak(samples), meter.Input * 0.94f);
                     int n = enc.Encode(samples, packet);
                     if (n > 0)
@@ -206,10 +227,18 @@ public sealed class MediaPump : IDisposable
                         waitForPacket:true, devicePackets:(quantum + packetSamples - 1) / packetSamples);
                     if (n >= 0)
                     {
+                        var samples = scratch[..packetSamples];
                         try { dec.Decode(packet[..n], samples); }
                         catch (Exception ex) when (ex is ArgumentException or Concentus.OpusException)
                         { samples.Clear(); meter.Errors++; }
-                        Audio.Gain(samples, meter.Mute || meter.Paused ? 0 : meter.Volume * meter.RemoteGain / 100);
+                        bool silent = meter.Mute || meter.Paused || meter.MicSink && meter.MicMuted;
+                        if (silent) meter.OutputProcessor?.Silence();
+                        else
+                        {
+                            Volatile.Read(ref meter.Recording)?.Append(samples);
+                            meter.OutputProcessor?.Process(samples);
+                        }
+                        Audio.Gain(samples, silent ? 0 : meter.Volume * meter.RemoteGain / 100);
                         meter.Output = Math.Max(Audio.Peak(samples), meter.Output * 0.94f);
                         int target = queue.TargetMs;
                         int margin = RenderMarginFrames(target, callbackSamples);

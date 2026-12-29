@@ -8,12 +8,14 @@ namespace Relay;
 
 // libdatachannel 0.24 / 0.25 C ABI. A peer-controlled lossy, unordered DataChannel transports
 // sequenced PCM or Opus packets. Signalling uses the approved same-origin WebSocket.
-internal sealed partial class BrowserRtc(Meter meter, EncodingMode codec) : IDisposable
+internal sealed partial class BrowserRtc(Meter meter, EncodingMode codec, EncodingMode? transmit = null) : IDisposable
 {
     const string Lib = "datachannel";
     // Bound by nominal payload over a few packets. With VBR a very small
     // silent frame must not be dropped just because the previous one was loud.
-    readonly int sendLimit = Math.Max(2, 30 / codec.PacketMs()) * (4 + (codec.Kbps() * codec.PacketMs() + 7) / 8);
+    readonly int sendLimit = SendLimit(transmit ?? codec);
+    static int SendLimit(EncodingMode mode) =>
+        Math.Max(2, 30 / mode.PacketMs()) * (4 + (mode.Kbps() * mode.PacketMs() + 7) / 8);
     [LibraryImport(Lib)] private static partial int rtcCreatePeerConnection(ref RtcConfig config);
     [LibraryImport(Lib, EntryPoint = "rtcCreatePeerConnection")]
     private static partial int CreateWithCertificateOptions(ref RtcConfig25 config);

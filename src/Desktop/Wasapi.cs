@@ -6,7 +6,7 @@ namespace Relay;
 internal sealed class WasapiError(int code, string stage) : IOException($"WASAPI {stage} 0x{code:X8}", code)
 {
     internal const int InUse = unchecked((int)0x8889000A);
-    internal bool Opening => stage is "Activate" or "Initialize";
+    internal bool Opening => stage is "Activate" or "GetMixFormat" or "Initialize";
 
     internal string Describe(string device, bool english)
     {
@@ -78,6 +78,26 @@ public sealed unsafe partial class WasapiBackend(Func<bool>? english = null) : I
         return result;
     }
 
+    static string? DefaultRender(nint devices)
+    {
+        nint endpoint = 0, id = 0;
+        try
+        {
+            if (((delegate* unmanaged[Stdcall]<nint, int, int, nint*, int>)Slot(devices, 4))(
+                    devices, 0, 1, &endpoint) < 0) return null;
+            return ((delegate* unmanaged[Stdcall]<nint, nint*, int>)Slot(endpoint, 5))(endpoint, &id) < 0
+                ? null : Marshal.PtrToStringUni(id);
+        }
+        finally { Marshal.FreeCoTaskMem(id); Release(endpoint); }
+    }
+
+    public bool IsMicrophoneSink(string id)
+    {
+        if (!id.StartsWith("out:", StringComparison.Ordinal)) return false;
+        var list = known.Any(d => d.Id == id) ? known : Devices();
+        return CableRoute.Find16(list)?.Id == id || list.Any(d => d.Id == id && CableRoute.IsStandard(d));
+    }
+
     public IReadOnlyList<Device> Devices()
     {
         List<Device> list = [new("monitor", "系统播放声音", true), new("mic", "默认麦克风", true), new("default", "默认扬声器", false)];
@@ -86,6 +106,7 @@ public sealed unsafe partial class WasapiBackend(Func<bool>? english = null) : I
         try
         {
             devices = Enumerator();
+            string? playback = DefaultRender(devices);
             for (int flow = 0; flow < 2; flow++)
             {
                 nint items = 0;
@@ -107,8 +128,8 @@ public sealed unsafe partial class WasapiBackend(Func<bool>? english = null) : I
                             Check(((delegate* unmanaged[Stdcall]<nint, Key*, Variant*, int>)Slot(properties, 5))(properties, &friendly, &value));
                             string endpoint = Marshal.PtrToStringUni(id)!;
                             string name = value.Type == 31 ? Marshal.PtrToStringUni(value.Ptr)! : endpoint;
-                            list.Add(new((flow == 0 ? "out:" : "in:") + endpoint, name, flow == 1));
-                            if (flow == 0) list.Add(new("loop:" + endpoint, "监听 · " + name, true));
+                            list.Add(new((flow == 0 ? "out:" : "in:") + endpoint, name, flow == 1) { Primary = flow == 0 && playback == endpoint });
+                            if (flow == 0) list.Add(new("loop:" + endpoint, "监听 · " + name, true) { Primary = playback == endpoint });
                         }
                         catch (IOException) { /* Endpoint removed while enumerating. */ }
                         finally { PropVariantClear(&value); Marshal.FreeCoTaskMem(id); Release(properties); Release(device); }

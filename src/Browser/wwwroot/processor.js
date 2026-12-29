@@ -4,7 +4,7 @@ const slots = 64; // 40 packets for a 200 ms buffer plus reorder headroom
 class RelayPCM extends AudioWorkletProcessor {
     constructor(options) {
         super();
-        const {mode, codec, kbps, bufferMs, deviceFrames = 0} = options.processorOptions;
+        const {mode, codec, kbps, upload = kbps, bufferMs, deviceFrames = 0} = options.processorOptions;
         this.tx = mode !== 'listen';
         this.rx = mode !== 'mic';
         this.decoder = this.rx && codec ? new RelayOpus(codec, kbps, false) : null;
@@ -14,11 +14,14 @@ class RelayPCM extends AudioWorkletProcessor {
         this.minimum = this.period === 20 ? 2 : 1;
         this.decoded = -1;
         this.block = null;
+        // Capture frame length belongs to the uplink encoder. Playback
+        // scheduling and drift correction remain on the downlink clock.
+        this.txFrames = upload === 10 ? 960 : 240;
         this.txSeq = 0;
         this.offset = 0;
         this.peak = 0;
         this.report = 0;
-        this.input = new Int16Array(2 + this.frames * 2);
+        this.input = new Int16Array(2 + this.txFrames * 2);
         this.slots = new Array(slots).fill(null);
         this.next = -1;
         this.last = -1;
@@ -161,10 +164,10 @@ class RelayPCM extends AudioWorkletProcessor {
                 const v=Math.max(-1,Math.min(1,input[i]));
                 this.peak=Math.max(this.peak,Math.abs(v));
                 this.input[2+this.offset*2]=this.input[3+this.offset*2]=v*32767;
-                if (++this.offset===this.frames) {
+                if (++this.offset===this.txFrames) {
                     new DataView(this.input.buffer).setUint32(0,this.txSeq++,true);
                     this.audio.postMessage(this.input.buffer,[this.input.buffer]);
-                    this.input=new Int16Array(2 + this.frames * 2);
+                    this.input=new Int16Array(2 + this.txFrames * 2);
                     this.offset=0;
                 }
             }

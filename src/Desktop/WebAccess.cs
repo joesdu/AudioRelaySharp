@@ -58,7 +58,7 @@ internal sealed class WebAccess(RelayEngine engine) : IDisposable
                 o.AddServerHeader = false;
                 o.Limits.MaxConcurrentConnections = 100;
                 o.Limits.MaxConcurrentUpgradedConnections = 16;
-                o.Listen(IPAddress.Any, Config.WebPort, l => l.UseHttps(engine.Profile.Certificate, https =>
+                o.Listen(engine.LocalOnly ? IPAddress.Loopback : IPAddress.Any, Config.WebPort, l => l.UseHttps(engine.Profile.Certificate, https =>
                 {
                     if (OperatingSystem.IsWindows() && !OperatingSystem.IsWindowsVersionAtLeast(6, 2))
                         https.SslProtocols = System.Security.Authentication.SslProtocols.Tls12;
@@ -143,14 +143,18 @@ internal sealed class WebAccess(RelayEngine engine) : IDisposable
             var n = await Read(WebSocketMessageType.Text);
             // The original web player sent only a direction and always used PCM.
             // New players can append a supported Opus bitrate in kbps.
-            var hello = Encoding.UTF8.GetString(payload,0,n).Split(' ', 2);
+            var hello = Encoding.UTF8.GetString(payload, 0, n).Split(' ', 3);
             string mode = hello[0];
             if (mode is not ("listen" or "mic" or "duplex")) return;
             EncodingMode codec = EncodingMode.Pcm;
-            if (hello.Length == 2 && (!int.TryParse(hello[1], out var rate) ||
+            if (hello.Length >= 2 && (!int.TryParse(hello[1], out var rate) ||
                 !AudioQuality.TryFromKbps(rate, out codec))) return;
+            var upload = codec;
+            if (hello.Length == 3 && (mode != "duplex" || !int.TryParse(hello[2], out int up) ||
+                !AudioQuality.TryFromKbps(up, out upload))) return;
             var c = engine.Profile.Read;
-            var route = new Route(mode == "mic" ? "off" : c.HostSource, mode == "listen" ? "off" : c.HostSink, codec, c.BufferMs);
+            var route = new Route(mode == "mic" ? "off" : c.HostSource, mode == "listen" ? "off" : c.HostSink, upload, c.BufferMs)
+                { Uplink = upload == codec ? null : codec };
             if (mode != "mic" && !route.Send || mode != "listen" && !route.Receive)
             {
                 await Text("disabled");
@@ -180,7 +184,7 @@ internal sealed class WebAccess(RelayEngine engine) : IDisposable
                 try { await next; } catch (Exception) { /* Cleanup after a canceled request. */ }
             }
             var stats = link.Stats = new Meter(route);
-            using var rtc = new BrowserRtc(stats, codec);
+            using var rtc = new BrowserRtc(stats, upload, codec);
             var offer = Encoding.UTF8.GetString(payload,0,n);
             string? answer = offer.StartsWith("v=0") ? await rtc.Answer(offer,token) : null;
             await Text(answer ?? "ws");
@@ -230,6 +234,7 @@ internal sealed class WebAccess(RelayEngine engine) : IDisposable
                 outbound.Writer.TryComplete();
             }
             await Text(direct ? "start rtc" : "start ws");
+            using var voice = engine.Voice.Attach(stats, route, route.Receive && engine.Backend.IsMicrophoneSink(route.Sink));
             using var pump = new MediaPump(engine.Devices,route,"Web " + ip + " " + code,stats,Send,AudioFailed);
             engine.RefreshBuffer(link);
             // A retry can negotiate a different transport. Retire only this peer's
@@ -267,6 +272,7 @@ internal sealed class WebAccess(RelayEngine engine) : IDisposable
                 { cancel.Cancel(); }
             }
             Task sending = Writer();
+            bool asked = false;
             try
             {
                 while (!token.IsCancellationRequested)
@@ -275,7 +281,11 @@ internal sealed class WebAccess(RelayEngine engine) : IDisposable
                     if (n == 4)
                     {
                         int value = BinaryPrimitives.ReadInt32LittleEndian(payload);
-                        if (value == -1 && !direct) Queue(payload.AsSpan(0,4));
+                        if (value == -2 && mode == "duplex")
+                        {
+                            if (!asked) link.RoutingRequested = asked = true;
+                        }
+                        else if (value == -1 && !direct) Queue(payload.AsSpan(0,4));
                         else stats.Rtt = Math.Clamp(value,0,2000);
                     }
                     else if (direct || !route.Receive || !rtc.Accept(payload.AsSpan(0,n)))

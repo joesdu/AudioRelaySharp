@@ -200,6 +200,12 @@ def package(target, options, temp, web):
             native_opus.check_image(image)
         upx_pack.pack(out / exe, staging / exe)
         if win:
+            # Interactive cmd.exe and PowerShell do not always wait for
+            # GUI-subsystem executables. A batch launcher keeps stdin and
+            # redirected output usable without shipping a second runtime.
+            (staging / "ars.cmd").write_text(
+                '@echo off\n"%~dp0AudioRelaySharp.exe" %*\nexit /b %errorlevel%\n',
+                encoding="ascii", newline="\r\n")
             installers.windows_rtc(arch, out, staging)
             if not options.no_vbcable:
                 vb_cable(options.vbcable, staging)

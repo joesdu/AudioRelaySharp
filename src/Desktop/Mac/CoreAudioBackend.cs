@@ -6,6 +6,9 @@ namespace Relay;
 
 internal sealed class CoreAudioBackend : IAudioBackend
 {
+    public bool IsMicrophoneSink(string id) => id.StartsWith("out:", StringComparison.Ordinal) &&
+        Devices().Any(d => d.Id == id && d.Name.Contains("BlackHole", StringComparison.OrdinalIgnoreCase));
+
     public IReadOnlyList<Device> Devices() =>
     [
         new("monitor", "系统播放声音", true), new("mic", "默认麦克风", true),

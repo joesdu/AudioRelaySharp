@@ -25,7 +25,7 @@ function packet(id, value, frames = 240) {
     return frame;
 }
 
-function processor(mode, bufferMs = 0, kbps = 1536, deviceFrames = 0) {
+function processor(mode, bufferMs = 0, kbps = 1536, deviceFrames = 0, upload = kbps) {
     let Processor;
     const levels = [];
     runInNewContext(source('processor.js'), {
@@ -36,7 +36,7 @@ function processor(mode, bufferMs = 0, kbps = 1536, deviceFrames = 0) {
             Processor = cls;
         }
     });
-    const audio = new Processor({ processorOptions: { mode, bufferMs, kbps, deviceFrames, codec: kbps === 1536 ? null : module } });
+    const audio = new Processor({ processorOptions: { mode, bufferMs, kbps, upload, deviceFrames, codec: kbps === 1536 ? null : module } });
     const outgoing = [];
     const port = { postMessage(data) { outgoing.push(data); } };
     audio.port.onmessage({data:{port}});
@@ -464,5 +464,52 @@ test('WorkerWaitsForApprovalAndBoundsBackpressureOnBothTransports', () => {
         link.bufferedAmount = 0;
         port.onmessage({data:packet(42, 450, frames)});
         assert.equal(link.sent.length, before + batch + 1);
+    }
+});
+
+test('DuplexUsesIndependentOpusClockAndFormatInBothDirections', () => {
+    for (const [kbps, upload] of [[128, 10], [10, 256], [1536, 32], [10, 1536], [450, 24]]) {
+        const audio = processor('duplex', 10, kbps, 0, upload);
+        const downstream = kbps === 1536 ? null : new RelayOpus(module, kbps, true);
+        const frames = kbps === 10 ? 960 : 240;
+        const capture = upload === 10 ? 960 : 240;
+        let ws;
+        class WebSocket {
+            constructor() { ws = this; }
+            readyState = 1;
+            bufferedAmount = 0;
+            sent = [];
+            send(data) { this.sent.push(data); }
+        }
+        const port = { postMessage(data) { audio.push(data); } };
+        const self = {};
+        runInNewContext(source('transport.js'), {
+            self, location:{host:'localhost:24833'}, WebSocket, ArrayBuffer, RelayOpus,
+            performance, importScripts() {}, postMessage() {}, setInterval() { return 1; }
+        });
+        self.onmessage({data:{mode:'duplex', port, kbps, upload, codec:module}});
+        ws.onopen();
+        assert.equal(ws.sent.shift(), 'duplex ' + kbps + ' ' + upload);
+        ws.onmessage({data:'start ws'});
+        for (let seq = 0; seq < 6; seq++) {
+            const data = packet(seq, 0, frames);
+            const pcm = new Int16Array(data, 4);
+            for (let i = 0; i < frames; i++)
+                pcm[2 * i] = pcm[2 * i + 1] = Math.round(10000 * Math.sin((i + frames * seq) * .11));
+            ws.onmessage({data:downstream ? structuredClone(downstream.encode(data)) : data});
+        }
+        const {left} = audio.render(30, .4);
+        assert.ok(left.some(x => Math.abs(x) > .01), kbps + " down / " + upload + " up");
+        assert.equal(audio.outgoing.length, Math.floor(30 * 128 / capture));
+        for (const data of audio.outgoing) {
+            assert.equal(data.byteLength, 4 + 4 * capture);
+            port.onmessage({data});
+        }
+        assert.equal(ws.sent.length, audio.outgoing.length);
+        for (const [index, packet] of ws.sent.entries()) {
+            assert.equal(new DataView(packet).getUint32(0, true), index);
+            if (upload === 1536) assert.equal(packet.byteLength, 964);
+            else assert.ok(packet.byteLength > 4 && packet.byteLength < 964);
+        }
     }
 });

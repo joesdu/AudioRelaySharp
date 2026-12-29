@@ -41,6 +41,7 @@
     </PropertyGroup>
   </Target>
   <ItemGroup>
+    <ProjectReference Include="../Service/Relay.Service.csproj" />
     <ProjectReference Include="../UI/Relay.UI.csproj"/>
     <PackageReference Include="WowUI.Desktop" Version="$(WowVersion)" />
     <PackageReference Include="WowUI.Rendering.Gpu" Version="$(WowVersion)" />

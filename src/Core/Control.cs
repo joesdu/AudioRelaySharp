@@ -9,24 +9,80 @@ namespace Relay;
 internal sealed class Control(Link link, Stream tls, UdpMedia? udp)
 {
     const int Header = 10;
-    const short Ping = 0, Pong = -1, Goodbye = -2, Pause = -3, Gain = -4;
+    const short Ping = 0, Pong = -1, Goodbye = -2, Pause = -3, Gain = -4, Feedback = -5, RoutingHelp = -6;
     readonly Meter meter = link.Stats;
-    long sent;
-    readonly Channel<ArraySegment<byte>> writes = Channel.CreateBounded<ArraySegment<byte>>(
-        new BoundedChannelOptions(8) { SingleReader = true, FullMode = BoundedChannelFullMode.DropOldest },
-        static item => ArrayPool<byte>.Shared.Return(item.Array!, clearArray: true));
-
-    public void Send(ReadOnlySpan<byte> packet) => Enqueue((short)packet.Length, sent++, packet);
-
-    void Enqueue(short type, long value, ReadOnlySpan<byte> body = default)
+    long sent, pongValue;
+    int pending;
+    const int Heartbeat = 1, Reply = 2;
+    readonly record struct Frame(byte[]? Data, int Count, long Deadline)
     {
-        int count = Header + body.Length;
+        public void Release(Meter? dropped = null)
+        {
+            if (Data == null) return;
+            if (dropped != null) Interlocked.Increment(ref dropped.Stale);
+            ArrayPool<byte>.Shared.Return(Data, clearArray: true);
+        }
+    }
+
+    readonly Channel<Frame> writes = Channel.CreateBounded<Frame>(
+        new BoundedChannelOptions(8) { SingleReader = true, FullMode = BoundedChannelFullMode.DropOldest },
+        item => item.Release(link.Stats));
+
+    static void HeaderBytes(Span<byte> destination, short type, long value)
+    {
+        BinaryPrimitives.WriteInt16LittleEndian(destination, type);
+        BinaryPrimitives.WriteInt64LittleEndian(destination[2..], value);
+    }
+
+    public void Send(ReadOnlySpan<byte> packet)
+    {
+        int count = Header + packet.Length;
         var data = ArrayPool<byte>.Shared.Rent(count);
-        BinaryPrimitives.WriteInt16LittleEndian(data, type);
-        BinaryPrimitives.WriteInt64LittleEndian(data.AsSpan(2), value);
-        body.CopyTo(data.AsSpan(Header));
-        if (!writes.Writer.TryWrite(new ArraySegment<byte>(data, 0, count)))
-            ArrayPool<byte>.Shared.Return(data, clearArray: true);
+        HeaderBytes(data, (short)packet.Length, sent++);
+        packet.CopyTo(data.AsSpan(Header));
+        var frame = new Frame(data, count, Environment.TickCount64 + 45);
+        if (!writes.Writer.TryWrite(frame)) frame.Release();
+    }
+
+    // Queue only a wake-up. A full TCP audio queue can evict this marker
+    // without losing the control state. The sole writer sends the latest
+    // values in one TLS write before considering the next media frame.
+    void Signal(int flag)
+    {
+        if (Interlocked.Or(ref pending, flag) == 0) writes.Writer.TryWrite(default);
+    }
+
+    int Commands(Span<byte> buffer)
+    {
+        int flags = Interlocked.Exchange(ref pending, 0);
+        int length = 0;
+        if ((flags & Reply) != 0)
+        {
+            HeaderBytes(buffer, Pong, Volatile.Read(ref pongValue));
+            length += Header;
+        }
+        if ((flags & Heartbeat) != 0)
+        {
+            HeaderBytes(buffer[length..], Ping, Environment.TickCount64);
+            length += Header;
+            if (link.Route?.Send == true)
+            {
+                HeaderBytes(buffer[length..], Gain, meter.PeerGain);
+                length += Header;
+            }
+            if (udp?.Reports == true)
+            {
+                HeaderBytes(buffer[length..], Feedback, udp.Feedback());
+                length += Header;
+            }
+        }
+        if (link.AskForRouting && link.CanAskForRouting)
+        {
+            link.AskForRouting = false;
+            HeaderBytes(buffer[length..], RoutingHelp, 0);
+            length += Header;
+        }
+        return length;
     }
 
     public async Task Run()
@@ -47,7 +103,7 @@ internal sealed class Control(Link link, Stream tls, UdpMedia? udp)
             lifetime.Cancel();
             try { await Task.WhenAll(read, write, pulse); }
             catch (Exception) when (lifetime.IsCancellationRequested) { }
-            while (writes.Reader.TryRead(out var leftover)) ArrayPool<byte>.Shared.Return(leftover.Array!, clearArray: true);
+            while (writes.Reader.TryRead(out var leftover)) leftover.Release();
         }
     }
 
@@ -56,8 +112,7 @@ internal sealed class Control(Link link, Stream tls, UdpMedia? udp)
         int round = 0;
         while (!token.IsCancellationRequested)
         {
-            Enqueue(Ping, Environment.TickCount64);
-            if (link.Route?.Send == true) Enqueue(Gain,meter.PeerGain);
+            Signal(Heartbeat);
             // Control may still be healthy when a Wi-Fi roam loses the UDP mapping.
             // Re-dial to re-negotiate a path, even when the source is currently silent.
             if (!link.Incoming && udp != null && ++round % 2 == 0)
@@ -72,6 +127,7 @@ internal sealed class Control(Link link, Stream tls, UdpMedia? udp)
     async Task WriteLoop(CancellationToken token)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var commands = new byte[5 * Header];
         // Run completes the channel before cancelling its lifetime.
         // Completion also wakes an empty reader during link shutdown.
         while (await writes.Reader.WaitToReadAsync())
@@ -81,10 +137,23 @@ internal sealed class Control(Link link, Stream tls, UdpMedia? udp)
                 try
                 {
                     if (link.Token.IsCancellationRequested) continue;
+                    if (Volatile.Read(ref pending) != 0 || link.AskForRouting)
+                    {
+                        int length = Commands(commands);
+                        timeout.CancelAfter(3500);
+                        await tls.WriteAsync(commands.AsMemory(0, length), timeout.Token);
+                    }
+                    if (item.Data == null || link.Token.IsCancellationRequested) continue;
+                    // Conceal gaps instead of playing a burst of stale audio.
+                    if (Environment.TickCount64 > item.Deadline)
+                    {
+                        Interlocked.Increment(ref meter.Stale);
+                        continue;
+                    }
                     timeout.CancelAfter(3500);
-                    await tls.WriteAsync(item.AsMemory(), timeout.Token);
+                    await tls.WriteAsync(item.Data.AsMemory(0, item.Count), timeout.Token);
                 }
-                finally { ArrayPool<byte>.Shared.Return(item.Array!, clearArray: true); }
+                finally { item.Release(); }
             }
         }
         if (!link.Token.IsCancellationRequested) return;
@@ -101,6 +170,7 @@ internal sealed class Control(Link link, Stream tls, UdpMedia? udp)
         var data = new byte[Audio.Bytes];
         long epoch = Environment.TickCount64;
         int count = 0;
+        bool asked = false;
         while (true)
         {
             timeout.CancelAfter(5500);
@@ -112,9 +182,20 @@ internal sealed class Control(Link link, Stream tls, UdpMedia? udp)
             long value = BinaryPrimitives.ReadInt64LittleEndian(head.AsSpan(2));
             switch (n)
             {
-                case Ping: Enqueue(Pong, value); break;
+                case Ping:
+                    Volatile.Write(ref pongValue, value);
+                    Signal(Reply);
+                    break;
                 case Pong: meter.Rtt = (int)Math.Clamp(now - value, 0, 60000); break;
                 case Gain: meter.RemoteGain = (int)Math.Clamp(value, 0, 100); break;
+                case Feedback when udp != null && meter.RepairNegotiated:
+                    udp.Observe(value);
+                    break;
+                case RoutingHelp when link.Incoming && link.Route is { Send: true, Receive: true }:
+                    // A peer may ask for help once per connection. It cannot
+                    // choose a device, change permissions or restart a route.
+                    if (!asked) link.RoutingRequested = asked = true;
+                    break;
                 case Goodbye: link.Disconnect(); return;
                 case Pause: return;
                 default:

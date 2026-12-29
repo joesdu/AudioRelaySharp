@@ -59,10 +59,11 @@ public sealed class NetworkTests
     static DeviceSet Devices(RelayEngine e) => (DeviceSet)e.Backend;
 
     [TestMethod]
-    [DataRow(false, false)]
-    [DataRow(true, false)]
-    [DataRow(true, true)]
-    public async Task BrowserWaitsForFragmentedMessagesAndExitsWithAnIdleWriter(bool approve, bool closeFromBrowser)
+    [DataRow(false, false, false)]
+    [DataRow(true, false, false)]
+    [DataRow(true, true, false)]
+    [DataRow(true, true, true)]
+    public async Task BrowserWaitsForFragmentedMessagesAndExitsWithAnIdleWriter(bool approve, bool closeFromBrowser, bool duplex)
     {
         var desktop = Make("desktop", true, approve);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -92,7 +93,7 @@ public sealed class NetworkTests
             return Encoding.UTF8.GetString(buffer, 0, result.Count);
         }
 
-        await Send("mic 128"u8.ToArray(), WebSocketMessageType.Text);
+        await Send(duplex ? "duplex 256 10"u8.ToArray() : "mic 128"u8.ToArray(), WebSocketMessageType.Text);
         StringAssert.StartsWith(await Read(), "code ");
         Assert.AreEqual(approve ? "approved" : "denied", await Read());
         if (approve)
@@ -101,6 +102,15 @@ public sealed class NetworkTests
             Assert.AreEqual("ws", await Read());
             await Send("ws"u8.ToArray(), WebSocketMessageType.Text);
             Assert.AreEqual("start ws", await Read());
+            if (duplex)
+            {
+                var stream = desktop.Links.Single();
+                Assert.AreEqual(EncodingMode.Opus10, stream.Route?.Codec);
+                Assert.AreEqual(EncodingMode.Opus256, stream.Route?.Transmit);
+                await Send([254, 255, 255, 255], WebSocketMessageType.Binary);
+                Until(() => stream.RoutingRequested);
+                Assert.IsTrue(stream.Stats.MicSink);
+            }
             byte[] ping = [255, 255, 255, 255];
             for (int i = 0; i < 16; i++)
             {
@@ -123,7 +133,7 @@ public sealed class NetworkTests
             Assert.AreEqual(WebSocketCloseStatus.NormalClosure, browser.CloseStatus);
         }
         Assert.AreEqual(0, desktop.Links.Length);
-        Assert.AreEqual(approve ? 1 : 0, Devices(desktop).Opened);
+        Assert.AreEqual(!approve ? 0 : duplex ? 2 : 1, Devices(desktop).Opened);
         Assert.AreEqual(Devices(desktop).Opened, Devices(desktop).Closed);
     }
 
@@ -288,6 +298,110 @@ public sealed class NetworkTests
     }
 
     [TestMethod]
+    [DataRow(true, TransportMode.Udp, RepairMode.Auto)]
+    [DataRow(false, TransportMode.Udp, RepairMode.Off)]
+    [DataRow(false, TransportMode.Tcp, RepairMode.On)]
+    public void DifferentDuplexPacketDurationsAreNegotiatedPerDirection(bool ipv6, TransportMode mode, RepairMode repair)
+    {
+        if (ipv6 && !Socket.OSSupportsIPv6) Assert.Inconclusive("No IPv6");
+        var desktop = Make("desktop", true);
+        var phone = Make("phone");
+        desktop.Profile.Update(c => c with { Repair = repair });
+        phone.Profile.Update(c => c with { Codec = EncodingMode.Opus128, Uplink = EncodingMode.Opus10, Transport = mode });
+        var target = ipv6 ? Target.Parse($"[::1]:{desktop.Profile.Read.Port}") : Address(desktop);
+        var client = phone.Connect(target);
+        Until(() => client.Connected && desktop.Links.Any(l => l.Connected));
+        var server = desktop.Links.Single();
+        Assert.AreEqual(EncodingMode.Opus10, client.Route!.Transmit);
+        Assert.AreEqual(EncodingMode.Opus10, server.Route!.Codec);
+        Assert.AreEqual(EncodingMode.Opus128, server.Route.Transmit);
+        Assert.AreEqual(EncodingMode.Opus128, client.Route.Codec);
+        Assert.AreEqual(repair != RepairMode.Off && mode == TransportMode.Udp, client.Stats.RepairNegotiated);
+        Assert.AreEqual(client.Stats.RepairNegotiated, server.Stats.RepairNegotiated);
+        var block = new short[Audio.Samples];
+        for (int i = 0; i < block.Length; i++) block[i] = (short)(11000 * Math.Sin(i / 2 * Math.PI / 24));
+        for (int i = 1; i <= 12; i++)
+        {
+            Assert.IsTrue(client.Stats.Capture.Write(block));
+            Assert.IsTrue(server.Stats.Capture.Write(block));
+            Until(() => client.Stats.Received == i);
+        }
+        Until(() => server.Stats.Received == 3 && server.Stats.Playback.Count >= Audio.Samples);
+        Assert.AreEqual(40, server.Stats.Queue.TargetMs);
+        Assert.AreEqual(0L, server.Stats.Errors + client.Stats.Errors);
+    }
+
+    [TestMethod]
+    public void MicrophoneMutePreservesTheDuplexReturnStream()
+    {
+        var desktop = Make("server", true);
+        var phone = Make("client");
+        var client = phone.Connect(Address(desktop));
+        Until(() => client.Connected && desktop.Links.SingleOrDefault()?.Connected == true);
+        var host = desktop.Links.Single();
+        Assert.IsTrue(client.Stats.MicSource && host.Stats.MicSink);
+        Assert.IsFalse(client.Stats.MicSink || host.Stats.MicSource);
+        var sound = new short[Audio.Samples];
+        Array.Fill(sound, (short)10000);
+        phone.Voice.Mute(true);
+        for (int i = 0; i < 5; i++)
+        {
+            Assert.IsTrue(host.Stats.Capture.Write(sound));
+            Assert.IsTrue(client.Stats.Capture.Write(sound));
+        }
+        Until(() => host.Stats.Received >= 5 && client.Stats.Received >= 5 && client.Stats.Output > .1f);
+        Assert.AreEqual(0f, host.Stats.Output);
+        Assert.IsTrue(host.Stats.Input > .1f);
+        phone.Voice.Mute(false);
+        for (int i = 0; i < 4; i++) Assert.IsTrue(client.Stats.Capture.Write(sound));
+        Until(() =>
+        {
+            host.Stats.Playback.Read(new short[Audio.Samples]);
+            return host.Stats.Output > .1f;
+        });
+        Assert.IsTrue(client.Connected && host.Connected);
+    }
+
+    [TestMethod]
+    public void RemoteHeadsetRequestRequiresLocalConfirmationAndReopensOnlyThatLink()
+    {
+        var desktop = Make("server", true);
+        var phone = Make("client", reconnect: true);
+        var other = Make("other");
+        var client = phone.Connect(Address(desktop));
+        var separate = other.Connect(Address(desktop));
+        Until(() => client.Connected && separate.Connected && desktop.Links.Count(l => l.Connected) == 2);
+        var host = desktop.Links.Single(l => l.Name == "client");
+        var untouched = desktop.Links.Single(l => l.Name == "other");
+        var settings = desktop.Profile.Read;
+        phone.RequestRouting(client);
+        Until(() => host.RoutingRequested);
+        Assert.AreSame(settings, desktop.Profile.Read);
+        Assert.AreEqual("virtual", host.Route?.Source);
+        Assert.IsFalse(untouched.RoutingRequested);
+        desktop.ApplyScene(new(AudioScenario.Headset, true, "monitor", "virtual", ""), host);
+        Until(() => desktop.Links.Any(l => l.Name == "client" && l.Connected && l.Route?.Source == "monitor"));
+        Assert.IsTrue(separate.Connected && untouched.Connected);
+        Assert.AreSame(untouched, desktop.Links.Single(l => l.Name == "other"));
+        Assert.AreEqual("virtual", desktop.Profile.Read.HostSource);
+        Assert.AreEqual(3, desktop.Profile.Read.Trusted.Length);
+        Assert.IsFalse(untouched.RoutingRequested);
+    }
+
+    [TestMethod]
+    public void ApplyingClientSceneExplicitlyRedialsEvenWhenAutoReconnectIsOff()
+    {
+        var desktop = Make("server", true);
+        var phone = Make("client", reconnect: false);
+        var client = phone.Connect(Address(desktop));
+        Until(() => client.Connected);
+        phone.ApplyScene(new(AudioScenario.Listen, false, "off", "default", ""), client);
+        Until(() => phone.Links.Any(l => l != client && l.Connected && l.Route is { Receive: true, Send: false }));
+        Assert.IsFalse(phone.Voice.MicrophoneInUse);
+        Assert.AreEqual(2, phone.Profile.Read.Trusted.Length);
+    }
+
+    [TestMethod]
     public void SpeechGroupsFourDeviceBlocksPerPacketOverUdp()
     {
         var desktop = Make("desktop", true);
@@ -403,9 +517,15 @@ public sealed class NetworkTests
         first.Disconnect();
         Until(() => c.Links.Length == 0 && s.Links.Length == 0);
         var second = c.Connect(t, route with { Source = "mic" });
-        Until(() => c.Requests.Length > 0);
+        // The two halves of the handshake resume independently after
+        // the offer. Wait for both displays before comparing their codes.
+        Until(() => c.Requests.Length > 0 && s.Links is [{ PairingCode.Length: > 0 }]);
         var pending = c.Requests.Single();
         Assert.AreEqual(pending.Code, s.Links.Single().PairingCode);
+        var status = ServiceStatus.Read(s);
+        Assert.AreEqual(0, status.Requests.Length);
+        Assert.AreEqual(pending.Code, status.AwaitingPeer.Single().PairingCode);
+        StringAssert.Contains(status.Describe(), "Verify " + pending.Code);
         c.ForgetAll();
         pending.Answer(true);
         Until(() => c.Links.Length == 0 && s.Links.Length == 0);

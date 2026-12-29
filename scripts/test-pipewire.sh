@@ -47,6 +47,10 @@ kill -0 "$wp" || { cat "$XDG_RUNTIME_DIR/wire.log"; exit 1; }
 if [[ -n "${ARS_QUANTUM:-}" ]]; then
   pw-metadata -n settings 0 clock.force-quantum "$ARS_QUANTUM"
 fi
+if [[ "${1:-}" == --service ]]; then
+  python3 tests/Linux/service.py "$2"
+  exit
+fi
 if ! "${1:-src/Desktop/bin/Debug/net11.0/AudioRelaySharp}" --check-pipewire "${2:-5}" "${@:3}"; then
   tail -n 15 "$XDG_RUNTIME_DIR/"*.log
   exit 1

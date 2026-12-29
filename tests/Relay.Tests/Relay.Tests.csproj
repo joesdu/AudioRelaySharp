@@ -4,6 +4,7 @@
     <IsAotCompatible>false</IsAotCompatible>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../../src/Service/Relay.Service.csproj" />
     <ProjectReference Include="../../src/Core/Relay.Core.csproj"/>
     <ProjectReference Include="../../src/UI/Relay.UI.csproj"/>
     <Compile Include="../../src/Android/PlaybackClock.cs" Link="PlaybackClock.cs"/>
