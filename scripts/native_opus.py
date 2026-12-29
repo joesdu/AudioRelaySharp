@@ -71,7 +71,7 @@ def toolchain(target: str, cpu: str) -> list[str]:
     if target == "win" and sys.platform == "win32":
         return ["-A", "ARM64" if cpu == "aarch64" else "x64"]
     mac = target == "osx"
-    minimum = ET.parse(ROOT / "src/Desktop/AudioRelaySharp.csproj").findtext(".//AppleMinOSVersion")
+    minimum = ET.parse(ROOT / "src/Native/Desktop.props").findtext(".//AppleMinOSVersion")
     if mac and sys.platform == "darwin":
         arch = "arm64" if cpu == "aarch64" else cpu
         return [f"-DCMAKE_OSX_ARCHITECTURES={arch}", f"-DCMAKE_OSX_DEPLOYMENT_TARGET={minimum}"]

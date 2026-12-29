@@ -14,6 +14,7 @@ import native_opus
 BUNDLE = "AudioRelaySharp.app"
 IDENTIFIER = "org.audiorelaysharp.app"
 EXECUTABLE = "AudioRelaySharp"
+CLI = "audiorelaysharp-cli"
 MAC_PRIVACY = {
     "NSMicrophoneUsageDescription": "Send the selected microphone to an approved device.",
     "NSAudioCaptureUsageDescription": "Share system audio with approved devices without recording the screen.",
@@ -70,9 +71,11 @@ def bundle(folder: Path, arm: Path, x64: Path, icon: Path, version: str, minimum
         directory.mkdir()
         (directory / "InfoPlist.strings").write_bytes(plistlib.dumps(strings))
     shutil.copyfile(icon, resources / icon.name)
-    subprocess.run([lipo, "-create", x64 / EXECUTABLE, arm / EXECUTABLE, "-output", binary], check=True)
-    binary.chmod(0o755)
-    subprocess.run([lipo, binary, "-verify_arch", "x86_64", "arm64"], check=True)
+    helper = binary.with_name(CLI)
+    for program in (binary, helper):
+        subprocess.run([lipo, "-create", x64 / program.name, arm / program.name, "-output", program], check=True)
+        program.chmod(0o755)
+        subprocess.run([lipo, program, "-verify_arch", "x86_64", "arm64"], check=True)
 
     # Seal the finished bundle including Web, icon and localized privacy notices. No credentials, no upload.
     entitlements = folder.parent / "audio.entitlements"
@@ -82,11 +85,13 @@ def bundle(folder: Path, arm: Path, x64: Path, icon: Path, version: str, minimum
         args = [signer, "--force", "--sign", identity or "-", "--entitlements", entitlements]
         if identity:
             args.extend(["--options", "runtime", "--timestamp"])
+        subprocess.run([*args, "--identifier", IDENTIFIER + ".cli", helper], check=True)
         subprocess.run([*args, app], check=True)
         subprocess.run([signer, "--verify", "--deep", "--strict", app], check=True)
     else:
         subprocess.run([signer, "sign", "--timestamp-url", "none", "--entitlements-xml-file",
-                        entitlements, app], check=True)
+                        entitlements, "--binary-identifier", f"Contents/MacOS/{CLI}:{IDENTIFIER}.cli",
+                        "--entitlements-xml-file", f"Contents/MacOS/{CLI}:{entitlements}", app], check=True)
         # rcodesign 0.29's verify expects a CMS certificate even on an ad-hoc signature.
         # Check the bundle seals directly. Gatekeeper trust is a separate macOS test.
         verify({p.relative_to(contents).as_posix(): p.read_bytes() for p in contents.rglob("*") if p.is_file()},
@@ -112,11 +117,18 @@ def verify(files, version, minimum):
         check(all(strings.get(key) for key in MAC_PRIVACY), "localized permissions")
     manifest = files["_CodeSignature/CodeResources"]
     resources = plistlib.loads(manifest)["files2"]
-    check(set(resources) == {k for k in files if k.startswith("Resources/")}, "resource list")
+    helper = "MacOS/" + CLI
+    check(set(resources) == {k for k in files if k.startswith("Resources/")} | {helper}, "resource list")
     for name, hashes in resources.items():
+        if name == helper and "cdhash" in hashes:
+            continue
         check(hashlib.sha256(files[name]).digest() == hashes["hash2"], name)
+    verify_program(files["MacOS/" + EXECUTABLE], minimum, IDENTIFIER, files["Info.plist"], manifest)
+    verify_program(files[helper], minimum, IDENTIFIER + ".cli")
 
-    image = memoryview(files["MacOS/" + EXECUTABLE])
+
+def verify_program(binary, minimum, identifier, info=None, manifest=None):
+    image = memoryview(binary)
     check(struct.unpack_from(">II", image) == (0xcafebabe, 2), "universal header")
     arches = {0x01000007, 0x0100000c}  # x86_64, arm64
     for index in (0, 1):
@@ -124,7 +136,8 @@ def verify(files, version, minimum):
         check(cpu in arches and alignment <= 20 and start % (1 << alignment) == 0, "architecture")
         arches.remove(cpu)
         code = image[start:start + size]
-        native_opus.check_image(files["MacOS/" + EXECUTABLE], start, start + size)
+        if info is None:
+            native_opus.check_image(binary, start, start + size)
         magic, target, _, kind, count = struct.unpack_from("<5I", code)
         check(len(code) == size and (magic, target, kind) == (0xfeedfacf, cpu, 2), "Mach-O executable")
         offset = 32
@@ -156,13 +169,13 @@ def verify(files, version, minimum):
             ">9I4B", directory)
         check(magic == 0xfade0c02 and end == limit and (width, algorithm) == (32, 2) and
               12 <= power <= 16 and special >= 5, "SHA-256 code directory")
-        check(directory[ident:].split(b"\0", 1)[0] == IDENTIFIER.encode(), "signed identifier")
+        check(directory[ident:].split(b"\0", 1)[0] == identifier.encode(), "signed identifier")
         step = 1 << power
         check(pages == (limit + step - 1) // step, "code page count")
         for i in range(pages):
             digest = hashlib.sha256(code[i*step:min(limit, (i+1)*step)]).digest()
             check(digest == directory[hashes + i*width:hashes + (i+1)*width], f"code page {i}")
-        for slot, payload in {1: files["Info.plist"], 2: slots[2], 3: manifest, 5: slots[5], 7: slots.get(7)}.items():
+        for slot, payload in {1: info, 2: slots[2], 3: manifest, 5: slots[5], 7: slots.get(7)}.items():
             if payload is not None:
                 offset = hashes - slot*width
                 check(hashlib.sha256(payload).digest() == directory[offset:offset+width], f"special slot {slot}")

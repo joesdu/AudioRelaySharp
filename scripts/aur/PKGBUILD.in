@@ -37,9 +37,11 @@ package() {
     cd "AudioRelaySharp-$pkgver-linux-$rid@EDITION@"
 
     install -Dm755 AudioRelaySharp "$app/AudioRelaySharp"
+    install -Dm755 audiorelaysharp-cli "$app/audiorelaysharp-cli"
     cp -r Web "$app/"
     install -d "$pkgdir/usr/bin"
     ln -s ../lib/audiorelaysharp/AudioRelaySharp "$pkgdir/usr/bin/audiorelaysharp"
+    ln -s ../lib/audiorelaysharp/audiorelaysharp-cli "$pkgdir/usr/bin/audiorelaysharp-cli"
     install -Dm644 "$srcdir/AudioRelaySharp.desktop" "$pkgdir/usr/share/applications/AudioRelaySharp.desktop"
     install -Dm644 relay.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/AudioRelaySharp.svg"
     install -Dm644 assets/relay-128.png "$pkgdir/usr/share/icons/hicolor/128x128/apps/AudioRelaySharp.png"

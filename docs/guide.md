@@ -79,8 +79,36 @@ If the echo persists, disable mic monitoring in your meeting app, OBS or sound c
 ## Mute without leaving a game
 
 - **Android** offers a notification control during a session. Edit system Quick Settings to add the mic tile. For a draggable button, enable **Floating mic** and allow display over other apps. Send microphone audio and switch to another app.
-- **Desktop** offers an optional global `Ctrl+Alt+M` shortcut, `⌃⌥M` on macOS. If registration fails, check for conflicts or use the button in the app. On Wayland, use the in-window button for push to talk.
+- **Desktop**. Open **Settings → Microphone shortcut** or **Studio → Mic → Microphone shortcut**. Select **Record shortcut**, press the keys, then choose **Apply and enable**. The default is `Ctrl+Alt+M`, or `⌃⌥M` on macOS. Press Esc to cancel recording. Use F1–F12 alone or combine a letter, digit or Space with Ctrl, Alt or the system key.
 - **Push to talk** starts muted. Hold to speak, release to mute. A regular mute toggle cannot leave the mic open in this mode. Mic mute affects the voice path. Pausing the session affects all audio.
+
+### Will the shortcut work while a game has focus?
+
+Check **Active shortcut**. **Global** works in other apps. The system can assign a different combination, so use the one displayed. **In window only** means the shortcut needs focus. Check permissions or choose an unused key. Minimizing and hiding to the tray retain registrations. Quitting the window releases its shortcuts.
+
+On Wayland, the compositor controls background input. The app first requests [GlobalShortcuts](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html) activation and release events for the chosen action. Select **Open system shortcut settings** if offered. If no key is assigned or your session lacks the interface, scroll to **Wayland bindings**, choose your desktop, select **Copy binding** and review the text. Install the binding yourself and reload your config. The app leaves desktop files untouched.
+
+| Environment | When a global shortcut is unavailable |
+| --- | --- |
+| GNOME, KDE Plasma | Add a custom command in keyboard settings, paste the command and assign the same keys. A single command toggles mute only. |
+| Xfce | X11 registers directly. On Wayland choose the compositor. Use the toggle in labwc’s `rc.xml` or enable the command plugin and paste both actions into `wayfire.ini`. |
+| Hyprland | Select Lua or the older syntax. If registered without a key, check the app identifier with `hyprctl globalshortcuts`. Otherwise install both press and release commands. |
+| niri | Paste into `binds`. The default entry toggles mute. Choose the second format only on builds with [press and release](https://github.com/niri-wm/niri/wiki/Configuration%3A-Key-Bindings). Check with `niri validate`. |
+| Sway | Add both `bindsym` lines to the config and reload. |
+
+Keep the shortcut enabled in the app. For portable builds replace `audiorelaysharp-cli` with the executable path or the full AppImage path. Replace old bindings after changing keys. Paired CLI commands cap each hold at 15 seconds in case the release command gets lost. For toggle-only desktops, use the in-window shortcut or button for push to talk.
+
+<a id="service"></a>
+
+## Keep audio running after closing the window
+
+1. In **Settings → Audio service**, check the status, launch source and process ID. Turn off **Stop service when the window closes** to keep streaming when you quit. With the default enabled, quitting also stops a service you started in a terminal and attached to the window.
+2. Reopen the app to reconnect. **Stop service** disconnects peers and leaves the start button available. Restarting interrupts audio. If closing to the tray is enabled, use **Quit** from the tray to exit.
+3. You can also run `audiorelaysharp-cli status` or `audiorelaysharp-cli shutdown` in a [terminal](cli.md). This service runs in your login session. Start it again after logging out or rebooting.
+
+## Android audio stops when the screen locks
+
+Open **Settings → Background operation → App info**. Choose **Battery** or **App battery usage**. Turn on **Allow background usage**. Tap the row itself to find **Unrestricted** on newer versions of Android. Alternatively open **Battery optimization → All apps**, find AudioRelaySharp and choose **Don’t optimize**. The status refreshes when you return. Keep notifications enabled for pause and stop controls. Menu names and power policies vary by phone. Allowing unrestricted use may consume more battery.
 
 <a id="transport"></a>
 

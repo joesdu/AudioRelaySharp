@@ -31,6 +31,9 @@ public sealed record ServiceStatus(string Name, string Fingerprint, int Port, bo
     Route Host, Route Client, VoiceOptions Voice, int Volume, bool AutoReconnect, bool AutoStart,
     ActiveLink[] Links, PendingRequest[] Requests, Nearby[] Nearby, Target[] Saved, string[] WebAddresses)
 {
+    public int ProcessId { get; init; }
+    public string? ServiceVersion { get; init; }
+
     internal static ServiceStatus Read(RelayEngine engine)
     {
         var c = engine.Profile.Read;
@@ -41,7 +44,8 @@ public sealed record ServiceStatus(string Name, string Fingerprint, int Port, bo
             engine.Requests.Select(r => new PendingRequest(r.Code, r.Name, r.Address, r.Description)).ToArray(),
             engine.Radar?.Devices ?? [], c.Saved, c.Web && engine.Hosting
                 ? engine.LocalOnly ? [$"https://127.0.0.1:{Config.WebPort}/"] :
-                    Lan.Addresses().Select(ip => $"https://{ip}:{Config.WebPort}/").ToArray() : []);
+                    Lan.Addresses().Select(ip => $"https://{ip}:{Config.WebPort}/").ToArray() : [])
+            { ProcessId = Environment.ProcessId, ServiceVersion = ReleaseUpdates.Installed.ToString() };
     }
 
     internal string MicState => MicMuted ? "muted" : Links.Any(l => l.Connected && l.Voice) ? "live" : "idle";

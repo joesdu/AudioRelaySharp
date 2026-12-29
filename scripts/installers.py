@@ -87,6 +87,7 @@ def linux_tree(staging: Path, base: Path) -> Path:
     shutil.copytree(staging, dest)
     (base / "usr/bin").mkdir(parents=True)
     (base / "usr/bin/audiorelaysharp").symlink_to("../lib/audiorelaysharp/AudioRelaySharp")
+    (base / "usr/bin/audiorelaysharp-cli").symlink_to("../lib/audiorelaysharp/audiorelaysharp-cli")
     desktop = base / "usr/share/applications/AudioRelaySharp.desktop"
     desktop.parent.mkdir(parents=True)
     shutil.copyfile(ROOT / "scripts/AudioRelaySharp.desktop", desktop)
@@ -128,9 +129,10 @@ Description: Stream desktop audio and microphones across a local network
  Share desktop playback, listen to another device, or use a phone as a
  microphone. Includes PipeWire and PulseAudio routing and the browser player.
 """, encoding="utf-8")
+    executables = {dest / APP, dest / "audiorelaysharp-cli"}
     for entry in base.rglob("*"):
         if not entry.is_symlink():
-            entry.chmod(0o755 if entry.is_dir() or entry == dest / APP else 0o644)
+            entry.chmod(0o755 if entry.is_dir() or entry in executables else 0o644)
     subprocess.run(["dpkg-deb", "--root-owner-group", "-Zxz", "-z5", "--build", base, deb], check=True)
     shutil.rmtree(control)
 

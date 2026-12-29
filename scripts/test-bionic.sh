@@ -37,7 +37,8 @@ runuser -u relaytest -- audiorelaysharp --check-opus
 if [[ -n "$1" ]]; then
   # Use 18.04's loader and libraries too. A recent host loader may require AVX.
   echo "Testing Compatible on $1"
-  timeout 90 runuser -u relaytest -- /qemu -cpu "$1" /usr/bin/audiorelaysharp --check-local
+  timeout 90 runuser -u relaytest -- /qemu -cpu "$1" /usr/bin/audiorelaysharp --version
+  timeout 90 runuser -u relaytest -- /qemu -cpu "$1" /usr/bin/audiorelaysharp-cli --check-local
 fi
 runuser -u relaytest -- bash /test-pulse.sh /usr/bin/audiorelaysharp 8 --opus
 runuser -u relaytest -- xvfb-run -a -s '-screen 0 1366x900x24' bash -se <<'GUI'

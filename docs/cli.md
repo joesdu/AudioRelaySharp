@@ -2,16 +2,26 @@
 
 [User guide](guide.md) · [中文指南](guide.zh-CN.md) · [Command reference / 命令表](#commands)
 
-One desktop executable can run the audio service with a window, without a window, or from a terminal. The service owns audio devices, pairing and connections. Commands use a local pipe for the current OS user and profile. A second terminal can control a session that is already running, including a GUI session.
+The desktop package contains a window and a separate **audiorelaysharp-cli** executable. The CLI service owns the audio devices, network connections, pairing and streaming state. Opening a window attaches to that service or starts it on demand. Commands and the TUI use a local pipe scoped to the same OS user and profile. No display is required for the service.
 
-同一个桌面程序可带界面、无界面或在终端运行。每个配置目录只有一个服务进程，负责音频设备、配对和连接。命令行通过当前系统用户的本地管道控制服务。图形界面运行时直接发命令即可，无需再启动服务。
+桌面包包含窗口和独立的 **audiorelaysharp-cli** 程序。每个配置目录仅运行一个音频服务，负责设备、网络、配对和音频处理，不需要显示环境。打开窗口会优先接管已有服务，找不到时自动启动。命令行与 TUI 通过同一系统用户的本地管道控制服务。
 
 | Platform / 平台 | Replace `AudioRelaySharp` below with / 下文命令对应的入口 |
 | --- | --- |
-| Linux system package | `audiorelaysharp` |
-| Linux portable | `./AudioRelaySharp` or the AppImage path |
-| Windows PowerShell | `.\ars.cmd` in the installation or extracted directory |
-| macOS | `/Applications/AudioRelaySharp.app/Contents/MacOS/AudioRelaySharp` |
+| Linux system package | `audiorelaysharp-cli` or `audiorelaysharp` |
+| Linux portable | `./audiorelaysharp-cli`, `./AudioRelaySharp` or the AppImage path |
+| Windows PowerShell | `.\audiorelaysharp-cli.exe` or `.\ars.cmd` in the installation or extracted directory |
+| macOS | `/Applications/AudioRelaySharp.app/Contents/MacOS/audiorelaysharp-cli` |
+
+## Window and service lifetime · 窗口与服务
+
+Open **Settings → Audio service**. **Stop service when the window closes** is on by default, including when you attach to a terminal service. Turn it off before quitting if audio should continue. The tray keeps the window process running until you select **Quit**. Stop or restart from the same card. Both interrupt current streams. To update portable builds, stop the service and replace the whole directory, keeping the window, CLI and Web files together.
+
+打开 **设置 → 音频服务**。默认勾选 **关闭窗口时停止服务**，包括由终端启动后在窗口接管的服务。想继续传输，请先取消勾选。收起到托盘会保留窗口进程，选择托盘的 **退出** 才会应用该选项。也可以在这里停止或重启服务，两者都会中断传输。更新便携版前请先停止服务，再一起替换窗口、CLI、Web 和配套文件。
+
+`audiorelaysharp-cli gui` opens or activates the window in the caller’s graphical session. An already running headless service can stay up. Use the same local account and profile for both. `status --json` includes `state.processId` and the service version.
+
+在图形会话中运行 `audiorelaysharp-cli gui` 可打开或唤醒窗口。即使服务先前由无显示环境的终端启动，也可以在相同账号和配置下接管。`status --json` 会返回 `state.processId` 和服务版本。
 
 ## First run · 第一次运行
 
@@ -52,9 +62,9 @@ To initiate a connection on a second computer, use `AudioRelaySharp connect 192.
 
 ## Terminal controls · 终端面板
 
-`tui` attaches to an existing service or starts one if necessary. A terminal that owns the service also ends it when you quit unless you opened the GUI. Older consoles without ANSI display support accept commands one line at a time. To keep the service alive independently, start `serve` first. An instance launched without a Linux display can be controlled from the terminal. To use `gui`, start the owner within a graphical session.
+`tui` attaches to an existing service or starts one if needed. Exiting a TUI that started the service also stops it unless a window is attached. To control the lifetime independently, run `serve` first. Consoles without ANSI support accept commands one line at a time.
 
-`tui` 优先连接正在运行的服务，否则自己启动。不支持 ANSI 显示的旧控制台可以逐行输入命令。要让服务在退出面板后继续工作，先单独运行 `serve`。在有图形环境的会话中，可用 `gui` 打开服务窗口。若服务从没有显示环境的 Linux 会话启动，请用终端控制，或退出后在图形会话里重新启动。
+`tui` 优先连接已有服务，否则自己启动。退出由 TUI 启动的服务面板时，如没有窗口接管，服务也会停止。需要独立运行时请先启动 `serve`。不支持 ANSI 显示的旧控制台可以逐行输入命令。
 
 | Key / 按键 | Action / 操作 |
 | --- | --- |
@@ -87,6 +97,7 @@ Use `AudioRelaySharp --help` for the full syntax. Uppercase words below are plac
 | `buffer auto/low/normal/music` · `buffer 5..200` | Playback buffer preset or custom milliseconds in steps of 5 / 接收缓冲预设，或以 5 ms 递增指定 |
 | `transport auto/udp/tcp` · `fec auto/off/on` | Native transport and UDP repair on next connection / 下次连接使用的协议和 UDP 丢包修复 |
 | `gain KEY send/receive/peer PERCENT` · `mute KEY send/receive on/off` | Per-link send/receive 0–150%, peer 0–100% and mute / 单路收发增益、对端增益和静音 |
+| `shortcut down/up/toggle CHORD` | Use the exact binding copied from [Settings](guide.md#mute). Paired commands cap holds at 15 s. / 从[设置](guide.zh-CN.md#mute)复制完整绑定，单次按住上限 15 秒。禁用或改键后旧命令失效。 |
 | `mic on/off/toggle` · `set ptt on/off` | Global mic, push to talk / 全局麦克风、按住说话。PTT 开启时不能用命令常开麦 |
 | `voice original/meeting/noisy/podcast` · `voice ai off/gtcrn/df3/df2` | Restore original or select a preset, switch model / 还原原声或选择人声预设、切换模型 |
 | `voice gain/cut/tail on/off` · `voice gate off` · `voice gate -75..-20` | Automatic gain, low cut, tail reduction, noise gate in dB / 自动增益、低切、尾音处理、噪声门 |

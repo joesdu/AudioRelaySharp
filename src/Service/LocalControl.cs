@@ -16,6 +16,28 @@ public sealed class LocalControl : IDisposable
     readonly CancellationTokenSource stop = new();
     readonly Task[] workers = new Task[Clients];
 
+    public static void PrintVersion()
+    {
+        // These UTF-8 labels also identify each image to the cross-platform
+        // packager. Trimming can remove all TargetFrameworkAttribute metadata.
+#if NET10_0
+        ReadOnlySpan<byte> edition = "Compatible  ·  .NET 10"u8;
+#else
+        ReadOnlySpan<byte> edition = "Standard  ·  .NET 11"u8;
+#endif
+        string mode = System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported ? "JIT" : "NativeAOT";
+        Console.WriteLine($"AudioRelaySharp {ReleaseUpdates.Installed} " +
+            $"{Encoding.UTF8.GetString(edition)} · {mode} {Environment.Version} · {System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture}");
+    }
+
+    public static string? AppImage => OperatingSystem.IsLinux() &&
+        Environment.GetEnvironmentVariable("APPDIR") is { Length: > 0 } mount &&
+        AppContext.BaseDirectory.StartsWith(mount.TrimEnd('/') + "/", StringComparison.Ordinal) &&
+        Environment.GetEnvironmentVariable("APPIMAGE") is { Length: > 0 } image && Path.IsPathFullyQualified(image)
+        ? image : null;
+
+    public static string WindowEndpoint(string profile) => Endpoint(profile) + "-window";
+
     internal static string Endpoint(string profile)
     {
         var path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(profile));

@@ -11,6 +11,11 @@ import time
 from PIL import ImageGrab
 
 
+# Some Xvfb builds keep the RandR output at 1280 × 1024 even with a wider
+# framebuffer. The pointer then stops short of the caption buttons.
+WIDTH, HEIGHT = 1280, 1024
+
+
 def wait_for(check, label, seconds=5):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -87,20 +92,20 @@ def exercise(app, backend):
     print(backend, "drag", normal)
 
     # Put a sheet under the caption. Window controls must remain accessible.
-    click(l + 920, t + 456)
+    click(l + 920, t + 512)
     time.sleep(.3)
     click(r - 70, t + 33)
-    full = (0, 0, 1600, 1000)
+    full = (0, 0, WIDTH, HEIGHT)
     wait_for(lambda: bounds() == full, "maximize above sheet")
     # Keep the screen corner inside the close target, even with rounded faces.
     def close_hovered():
-        red, green, blue = ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).getpixel((1580, 27))[:3]
+        red, green, blue = ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).getpixel((WIDTH - 20, 27))[:3]
         return red > 160 and green < 90 and blue < 110
 
-    pointer("mousemove", 1599, 0)
+    pointer("mousemove", WIDTH - 1, 0)
     wait_for(close_hovered, "close hover at the outermost maximized pixel")
     print(backend, "maximized top-right corner reaches close")
-    click(1530, 33)
+    click(WIDTH - 70, 33)
     wait_for(lambda: bounds() == normal, "restore previous position and size")
     pointer("key", "Escape")
     time.sleep(.25)
@@ -217,7 +222,7 @@ window-rule { open-floating true; }
                     os.environ.update(NIRI_SOCKET=str(ipc), XDG_CURRENT_DESKTOP="niri")
                 ids = wait_for(lambda: command("xdotool", "search", "--onlyvisible", "--maxdepth", 1,
                                                "--name", ".*").splitlines()[1:], "nested output")
-                pointer("windowmove", ids[0], 0, 0, "windowsize", ids[0], 1600, 1000, "windowfocus", ids[0])
+                pointer("windowmove", ids[0], 0, 0, "windowsize", ids[0], WIDTH, HEIGHT, "windowfocus", ids[0])
                 os.environ.update(WAYLAND_DISPLAY=socket.name, WAYLAND_DEBUG="client", XDG_SESSION_TYPE="wayland")
                 time.sleep(.3)
             # Leave backend selection on automatic. Both sockets exist for Wayland.
@@ -241,7 +246,7 @@ def isolated(executable, backend):
                    NO_AT_BRIDGE="1", GIO_USE_VFS="local")
         # Drop all inherited display sockets and create a private network with only loopback.
         sp.run(["unshare", "-Ucn", "--keep-caps", "sh", "-ec", 'ip link set lo up && exec "$@"', "_",
-                "dbus-run-session", "--", "xvfb-run", "-a", "-s", "-screen 0 1600x1000x24 -nolisten tcp",
+                "dbus-run-session", "--", "xvfb-run", "-a", "-s", f"-screen 0 {WIDTH}x{HEIGHT}x24 -nolisten tcp",
                 sys.executable, "-u", str(Path(__file__).resolve()), str(Path(executable).resolve()),
                 backend, "--private"], env=env, cwd=work, check=True, timeout=90)
 

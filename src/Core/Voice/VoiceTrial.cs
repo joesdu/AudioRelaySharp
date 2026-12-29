@@ -2,7 +2,7 @@ namespace Relay;
 
 // One short, explicitly requested A/B sample kept in memory only. The source
 // and destination are opened separately. Never monitor to the mic cable.
-public sealed class VoiceTrial(RelayEngine engine) : IDisposable
+public sealed class VoiceTrial(RelayEngine engine) : IStudioTrial
 {
     const int Size = Audio.Rate * Audio.Channels * 4;
     readonly CancellationTokenSource stop = new();

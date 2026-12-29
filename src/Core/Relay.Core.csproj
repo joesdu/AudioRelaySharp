@@ -3,6 +3,7 @@
     <DefineConstants>$(DefineConstants);ARS_BUNDLED_OPUS</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Relay.Service" />
     <InternalsVisibleTo Include="Relay.Tests" />
     <InternalsVisibleTo Include="Voice.Checks" />
     <PackageReference Include="System.Numerics.Tensors" Version="10.0.11" />

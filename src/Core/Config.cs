@@ -70,6 +70,8 @@ public sealed record Config
     public VoiceOptions Voice { get; init; }
     public bool PushToTalk { get; init; }
     public bool MicHotkeys { get; init; }
+    public string MicShortcut { get; init; } = "Control+Alt+KeyM";
+    public bool StopServiceOnClose { get; init; } = true;
     public bool FloatingMic { get; init; }
     public bool VoiceProcessing { get; init; }
     public bool LowLatency { get; init; } = true;
@@ -125,7 +127,7 @@ public sealed record Config
     internal static bool Fingerprint(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigit);
 }
 
-public sealed class Profile
+public sealed class Profile : IStudioPreferences
 {
     readonly Lock gate = new();
     readonly string file;
@@ -140,6 +142,14 @@ public sealed class Profile
         Directory.CreateDirectory(directory);
         file = Path.Combine(directory, "settings.json");
         try { config = ReadSettings(File.ReadAllBytes(file)); }
+        catch (FileNotFoundException) when (OperatingSystem.IsLinux() && !OperatingSystem.IsAndroid())
+        {
+            // Only a new profile follows the desktop locale. Keep the choice
+            // when a later launch comes from a terminal with a different LANG.
+            config = new() { English = LinuxEnglish(Environment.GetEnvironmentVariable("LC_ALL"),
+                Environment.GetEnvironmentVariable("LC_MESSAGES"), Environment.GetEnvironmentVariable("LANG")) };
+            Write(file, JsonSerializer.SerializeToUtf8Bytes(config, RelayJson.Default.Config), false);
+        }
         catch (Exception e) when (e is JsonException or IOException) { config = new(); }
         // Never start a listener or reconnect based on a malformed partial profile.
         if (!config.IsValid()) config = new();
@@ -149,6 +159,16 @@ public sealed class Profile
             (!OperatingSystem.IsWindowsVersionAtLeast(6, 2) && !File.Exists(path)))
             ? WindowsIdentity(cng) : PfxIdentity(path);
         Id = Certificate.GetCertHashString(HashAlgorithmName.SHA256);
+    }
+
+    // Linux NativeAOT runs with invariant globalization. Read the message
+    // locale directly and match the language subtag, including zh-Hant.
+    internal static bool LinuxEnglish(string? all, string? messages, string? lang)
+    {
+        string? locale = !string.IsNullOrWhiteSpace(all) ? all :
+            !string.IsNullOrWhiteSpace(messages) ? messages : lang;
+        return locale == null || !locale.StartsWith("zh", StringComparison.OrdinalIgnoreCase) ||
+            (locale.Length > 2 && locale[2] is not ('_' or '-' or '.' or '@'));
     }
 
     static Config ReadSettings(byte[] json)
@@ -260,6 +280,7 @@ public static class Lan
     public static IEnumerable<(IPAddress Ip, IPAddress Broadcast)> Interfaces()
     {
         var result = new List<(IPAddress, IPAddress)>();
+        if (OperatingSystem.IsLinux() && !OperatingSystem.IsAndroid() && LinuxInterfaces.TryRead(result)) return result;
         try
         {
             foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
