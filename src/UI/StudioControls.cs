@@ -29,7 +29,13 @@ public static class StudioControls
         double clamped = Math.Clamp(value, minimum, maximum);
         float ratio = (float)((clamped - minimum) / span);
         var trackRef = new StudioNodeRef();
-        bool dragging = false;
+
+        bool HasPointerCapture(RoutedEvent e)
+        {
+            return trackRef.Arena is { } arena
+                && !e.CurrentTarget.IsNone
+                && arena.GetPointerCapture(e.PointerId) == e.CurrentTarget;
+        }
 
         void UpdateFromPointer(float pointerX)
         {
@@ -96,7 +102,6 @@ public static class StudioControls
             StopPointerBubble = true,
             OnPointerDown = disabled ? null : e =>
             {
-                dragging = true;
                 if (trackRef.Arena is { } arena && !e.CurrentTarget.IsNone)
                     arena.SetPointerCapture(e.CurrentTarget, e.PointerId);
                 UpdateFromPointer(e.PointerX);
@@ -104,21 +109,19 @@ public static class StudioControls
             },
             OnPointerMove = disabled ? null : e =>
             {
-                if (!dragging) return;
+                if (!HasPointerCapture(e)) return;
                 UpdateFromPointer(e.PointerX);
                 e.StopPropagation();
             },
             OnPointerUp = disabled ? null : e =>
             {
-                if (!dragging) return;
-                dragging = false;
+                if (!HasPointerCapture(e)) return;
                 if (trackRef.Arena is { } arena && !e.CurrentTarget.IsNone)
                     arena.ReleasePointerCapture(e.CurrentTarget, e.PointerId);
                 e.StopPropagation();
             },
             OnPointerCancel = disabled ? null : e =>
             {
-                dragging = false;
                 if (trackRef.Arena is { } arena && !e.CurrentTarget.IsNone)
                     arena.ReleasePointerCapture(e.CurrentTarget, e.PointerId);
             },

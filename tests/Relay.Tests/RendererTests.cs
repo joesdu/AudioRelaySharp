@@ -96,6 +96,79 @@ public sealed class RendererTests
     }
 
     [TestMethod]
+    public void SliderContinuesDraggingAfterValueChangeRebuildsTheTree()
+    {
+        var arena = new NodeArena();
+        var hostRoot = arena.CreateNode(ElementTag.Root, "Host");
+        var reconciler = new StudioReconciler(arena, hostRoot);
+        var layout = new FlexLayoutEngine();
+        double value = 50;
+        int changes = 0;
+
+        StudioNode Build()
+        {
+            var slider = StudioControls.Slider(0, 100, value, next =>
+            {
+                value = next;
+                changes++;
+            });
+            return new StudioNode
+            {
+                Tag = ElementTag.Div,
+                Class = "AudioRelaySharpRoot",
+                InlineStyle = new StyleDeclaration
+                {
+                    WidthLength = CssLength.Px(400),
+                    HeightLength = CssLength.Px(40)
+                },
+                Children = { slider }
+            };
+        }
+
+        StyleResolver.AddGlobalStyleSheet(arena, StudioStyle.Sheet);
+        try
+        {
+            reconciler.Commit(Build());
+            StyleResolver.ResolveDirtyTree(arena, hostRoot);
+            layout.ComputeLayout(arena, hostRoot, 400f, 40f);
+
+            var sliderNode = arena.GetTopology(reconciler.RootNode).FirstChild;
+            var trackNode = arena.GetTopology(sliderNode).FirstChild;
+            Assert.IsGreaterThan(0f, arena.GetBoxModel(trackNode).BorderBox.Width);
+
+            var down = new RoutedEvent(EventKind.PointerDown, sliderNode)
+            {
+                PointerId = 7,
+                PointerX = 100f,
+                PointerY = 20f
+            };
+            arena.DispatchEvent(down);
+            Assert.AreEqual(1, changes);
+            Assert.AreEqual(25d, value);
+
+            reconciler.Commit(Build());
+            StyleResolver.ResolveDirtyTree(arena, hostRoot);
+            layout.ComputeLayout(arena, hostRoot, 400f, 40f);
+
+            var move = new RoutedEvent(EventKind.PointerMove, sliderNode)
+            {
+                PointerId = 7,
+                PointerX = 300f,
+                PointerY = 20f
+            };
+            arena.DispatchEvent(move);
+
+            Assert.AreEqual(2, changes);
+            Assert.AreEqual(75d, value);
+        }
+        finally
+        {
+            StyleResolver.RemoveGlobalStyleSheet(arena, StudioStyle.Sheet);
+            reconciler.Dispose();
+        }
+    }
+
+    [TestMethod]
     public void StudioMountsSwitchesTabsThemesAndSheetsHeadlessly()
     {
         var dir = Directory.CreateTempSubdirectory();
