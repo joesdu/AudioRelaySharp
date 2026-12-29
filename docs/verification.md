@@ -1,5 +1,19 @@
 # AudioRelaySharp verification · 验证记录
 
+<a id="release-061"></a>
+
+## 0.6.1 Independent audio service · 独立音频服务
+
+The [tag build](https://github.com/mysteriousmy/AudioRelaySharp/actions/runs/52442131538) passed 170 tests on each of .NET 11 and .NET 10 Compatible, plus 19 browser tests. The [build guide](build.md) describes how to run the service, window and shortcut checks with an isolated PipeWire session.
+
+- With **Stop service when the window closes** disabled, six close and reopen cycles kept the same service process and duplex connection. In one 13.4 s Linux loopback run, the service sent and received 2,662 packets each, with zero missing or late packets. Canceling a stop left audio running. Confirming it stopped the service and kept the window open. The [window test](../tests/Linux/window_service.py) also checks the default shutdown behavior and attaching to a service started from a terminal.
+- The **microphone shortcut** handled releasing a modifier first on X11. A controlled Wayland portal tested press, release, reassignment and loss of the binding. In isolated compositor sessions, niri and labwc toggled mute, and Sway and Wayfire sent paired press and release commands. Hyprland's Lua configuration passed its parser. GNOME and KDE permission dialogs and a full Hyprland session still need desktop testing.
+- On an **Android 8.0** x86_64 emulator, installing the signed APK over 0.6.0 preserved the device identity, automatic reconnection setting and reduced motion preference. Both battery settings shortcuts opened the expected system screens. On an **Android 16** x86_64 emulator, the preview build streamed Opus in both directions for a minute with the screen off. After disconnection, the foreground service stopped and released the wake lock. The test used synthetic audio and TCP over ADB reverse. Wi-Fi conditions and vendor-specific battery restrictions can differ.
+
+桌面端关闭「关闭窗口时停止服务」后，连续六次退出并重开窗口，服务进程和双向连接均未改变。取消停止时传输继续，确认停止后仍可在窗口中重新启动。Wayland 测试覆盖了快捷键授权丢失后的回退。GNOME、KDE 的授权界面和完整的 Hyprland 桌面会话仍待实测。
+
+Android 8.0 模拟器用正式签名包从 0.6.0 覆盖升级，设备身份、自动重连和减少动态效果设置均保留。Android 16 模拟器使用预构建包，熄屏一分钟仍可双向传输，断开后释放了唤醒锁。测试使用本机合成音频和 ADB 转发，未覆盖真机 Wi-Fi 或厂商省电策略。
+
 ## 0.6.0 Voice, routing and local control · 语音、路由与本地控制
 
 ### Integration checks

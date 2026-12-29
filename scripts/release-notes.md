@@ -38,7 +38,7 @@ Most computers can use **Standard**. For older x64 CPUs without SSE4.2 or POPCNT
 - **Linux** · Both editions target glibc 2.27 (Ubuntu 18.04) with PipeWire or PulseAudio. Both ARM64 builds target Armv8-A. 两版都以 glibc 2.27 为最低目标，支持 X11 和 Wayland。ARM64 的指令集要求相同。
 - **Android, macOS and Web** · The existing builds stay on .NET 11. Every desktop package includes the same browser player. 这三个平台沿用 .NET 11，桌面包均内置网页播放器。
 
-[English guide](https://github.com/mysteriousmy/AudioRelaySharp/blob/v0.6.1/README.md) · [简体中文教程](https://github.com/mysteriousmy/AudioRelaySharp/blob/v0.6.1/README.zh-CN.md) · [Tests / 兼容性验证](https://github.com/mysteriousmy/AudioRelaySharp/blob/v0.6.1/docs/verification.md) · [Changes / 变更记录](https://github.com/mysteriousmy/AudioRelaySharp/compare/v0.3.5...v0.6.1)
+[English guide](https://github.com/mysteriousmy/AudioRelaySharp/blob/v0.6.1/README.md) · [简体中文教程](https://github.com/mysteriousmy/AudioRelaySharp/blob/v0.6.1/README.zh-CN.md) · [Tests / 兼容性验证](https://github.com/mysteriousmy/AudioRelaySharp/blob/main/docs/verification.md#release-061) · [Changes / 变更记录](https://github.com/mysteriousmy/AudioRelaySharp/compare/v0.6.0...v0.6.1)
 
 Verify downloads against `SHA256SUMS`. Windows programs are unsigned. macOS builds are ad-hoc signed without Developer ID or notarization. The optional [VB-CABLE from VB-Audio](https://www.vb-cable.com/) is donationware. [Please support the authors](https://vb-audio.com/Services/licensing.htm). First-time Windows setup preselects VB-CABLE. Clear the checkbox if you only want to listen. You can install it later in Routing. Setup selects CABLE In 16 Ch for incoming audio when available.
 
