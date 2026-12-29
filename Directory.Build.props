@@ -7,7 +7,7 @@
     <IsAotCompatible>true</IsAotCompatible>
     <RootNamespace>Relay</RootNamespace>
     <Version>0.6.0</Version>
-    <WowVersion>0.1.22</WowVersion>
+    <WowVersion>0.1.23</WowVersion>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>
   </PropertyGroup>
