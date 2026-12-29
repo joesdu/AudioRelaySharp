@@ -169,6 +169,24 @@ def x11():
     print("Restart, explicit stop, start and shutdown on close passed")
 
 
+def terminal_window():
+    global window
+    with sp.Popen([cli, "serve"], stdin=sp.DEVNULL) as service:
+        try:
+            assert state()["processId"] == service.pid
+            # Waiting for captured output must finish while the window is open.
+            sp.run([cli, "gui"], capture_output=True, check=True, timeout=8)
+            window = input_event("search", "--sync", "--onlyvisible", "--name", "^AudioRelaySharp$")
+            time.sleep(.45)
+            assert "\n" not in window and state()["processId"] == service.pid
+            click(1070, 34)
+            assert service.wait(timeout=8) == 0
+        finally:
+            if service.poll() is None:
+                service.kill()
+    print("CLI gui returned immediately, attached to serve and honored stop on close")
+
+
 def wayland_test():
     global compositor, portal
     from shortcut_portal import Portal, nested_niri
@@ -218,6 +236,7 @@ try:
         wayland_test()
     else:
         x11()
+        terminal_window()
 finally:
     for env in (None, peer):
         sp.run([cli, "shutdown"], capture_output=True, timeout=5, env=env)

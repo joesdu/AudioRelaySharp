@@ -233,7 +233,13 @@ static void OpenWindow()
         string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("WAYLAND_SOCKET")))
         throw new InvalidOperationException("This session has no display. Use tui or run gui in a graphical session.");
     string exe = LocalControl.AppImage ?? Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "AudioRelaySharp.exe" : "AudioRelaySharp");
-    using var window = Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false });
+    // Keep a long-lived window from holding a caller's pipes open after
+    // 'gui' returns, including when invoked by a script capturing output.
+    using var window = Process.Start(new ProcessStartInfo(exe)
+    {
+        UseShellExecute = false, CreateNoWindow = true,
+        RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
+    }) ?? throw new IOException("Cannot start AudioRelaySharp.");
 }
 
 static FileStream? TryClaim(string home)
