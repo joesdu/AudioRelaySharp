@@ -30,6 +30,7 @@ public sealed class MainActivity : WowUiAndroidActivity
 {
     internal static RelayEngine? Engine;
     internal static AndroidAudio? AudioBackend;
+    internal static bool Visible { get; private set; }
     private TaskCompletionSource<bool>? _record;
     private TaskCompletionSource<Intent?>? _projectionGrant;
     private WifiManager.MulticastLock? _wifi;
@@ -101,6 +102,7 @@ public sealed class MainActivity : WowUiAndroidActivity
 
     protected override void OnResume()
     {
+        Visible = true;
         base.OnResume();
         if (Engine != null) SetBarContrast(Engine.Profile.Read.Dark);
         if (ApplicationContext?.GetSystemService(WifiService) is WifiManager manager)
@@ -113,12 +115,14 @@ public sealed class MainActivity : WowUiAndroidActivity
 
     protected override void OnPause()
     {
+        Visible = false;
         if (_wifi?.IsHeld == true) _wifi.Release();
         base.OnPause();
     }
 
     protected override void OnDestroy()
     {
+        Visible = false;
         _studio?.Dispose();
         _studio = null;
         _studioPlatform = null;
