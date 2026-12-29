@@ -289,6 +289,7 @@ public static class StudioStyle
     .selectfield.unavailable { border-color: var(--line); background-color: var(--bg); }
     .selectfield.unavailable .selection { color: var(--muted); }
     .btn:disabled { opacity: .52; cursor: default; }
+    .app .aw-slider { touch-action: none; }
     .app .aw-slider [part="range"] { background-color: var(--accent); }
     .app .aw-slider [part="thumb"] { border-color: var(--accent); }
     .app .aw-slider:hover [part="thumb"] { box-shadow: 0 0 0 5px var(--halo); }

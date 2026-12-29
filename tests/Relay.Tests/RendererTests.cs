@@ -10,6 +10,12 @@ namespace RelayTests;
 public sealed class RendererTests
 {
     [TestMethod]
+    public void SliderDisablesTouchScrollingDuringPointerDrag()
+    {
+        StringAssert.Contains(StudioStyle.Css, ".app .aw-slider { touch-action: none; }");
+    }
+
+    [TestMethod]
     public void VulkanIsTheDefaultAndNoDriverIsProbedUntilThereIsAWindow()
     {
         foreach (var value in new string?[] { null, "", " ", "auto", " VulKan " })
