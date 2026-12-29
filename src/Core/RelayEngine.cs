@@ -15,6 +15,8 @@ namespace Relay;
 public sealed class Link(string key, string name, bool incoming)
 {
     public string Key { get; } = key;
+    internal long Session { get; init; } = Interlocked.Increment(ref nextSession);
+    static long nextSession;
     public volatile string Name = name, Phase = "正在连接", Error = "", Identity = "";
     public bool Incoming { get; } = incoming;
     public bool Browser { get; } = key.StartsWith("web:", StringComparison.Ordinal);
@@ -38,6 +40,8 @@ public sealed class Link(string key, string name, bool incoming)
 
 public sealed class Request(string name, string code, string info, string address)
 {
+    internal long Ticket { get; init; } = Interlocked.Increment(ref nextTicket);
+    static long nextTicket;
     public string Name => name;
     public string Address => address;
     public string Code => code;
@@ -46,7 +50,7 @@ public sealed class Request(string name, string code, string info, string addres
     public void Answer(bool accept) => Result.TrySetResult(accept);
 }
 
-public sealed class RelayEngine : IDisposable
+public sealed partial class RelayEngine : IDisposable, IStudioSession
 {
     readonly ConcurrentDictionary<string, Link> links = new();
     readonly ConcurrentDictionary<long, UdpMedia> media = new();

@@ -60,7 +60,7 @@ public sealed partial class Studio
         bool change = peer?.Route is { } route && (route.Source != plan.Source || route.Sink != plan.Sink);
         var apply = B(start ? "应用并开启共享" : change ? "应用并重新连接" : "应用场景", A.Check, () => Run(async () =>
         {
-            Engine.ApplyScene(plan, peer);
+            await Engine.ApplySceneAsync(plan, peer);
             if (start) await Serve(true);
             popup = "";
             tab = 0;

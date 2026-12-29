@@ -52,7 +52,7 @@ public static class CableRoute
             d.Capture && d.Id.StartsWith("in:", StringComparison.Ordinal) &&
             Label(d).Equals("CABLEOutput", StringComparison.OrdinalIgnoreCase));
 
-    public static void ApplyPending(Profile profile, IReadOnlyList<Device> devices)
+    public static void ApplyPending(IStudioPreferences profile, IReadOnlyList<Device> devices)
     {
         if (profile.Read.PendingCable16 && Find16(devices) is { } cable)
             profile.Update(c => c.PendingCable16 ? c with { HostSink = cable.Id, PendingCable16 = false } : c);

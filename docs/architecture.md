@@ -43,7 +43,11 @@ flowchart LR
 
 ## 音频服务与本机控制
 
-`src/Service` 只引用 `Relay.Core`。桌面 GUI、`serve`、`tui` 都可持有同一个配置目录的单实例锁。`serve` 在有显示环境的进程收到 `gui` 前无需创建渲染器。窗口在本进程中使用同一个 `RelayEngine`，不转发音频数据。Android 直接持有引擎，网页由桌面端的 `WebAccess` 管理。
+`src/Cli` 生成独立的 `audiorelaysharp-cli`。它持有配置目录中的 `instance.lock`，负责音频设备、编解码、发现、配对、网络、Web 访问和虚拟设备。无显示环境也能运行 `serve` 和 `tui`，不会加载 AwAUI。`src/Desktop` 只持有 `window.lock`，通过 `StudioClient` 接入已有服务或按需启动它。再次启动窗口通过专用管道激活已有窗口。`src/Service` 只依赖核心项目。Android 前台服务直接使用引擎，网页由桌面服务的 `WebAccess` 管理。
+
+窗口与服务使用版本化的双向本地管道。请求带序号，长度上限 2 MiB。握手后，配置只在变化时发送，写入使用差异以保留 CLI 的并发修改。仪表按窗口可见性和连接状态取样，不经管道传输 PCM、授权名单、私钥或模型。麦克风按下、松开和静音绕过耗时操作，窗口断开时释放它持有的按键。窗口发起的服务在意外失联后按退出设置决定是否继续。正常退出会按设置通知服务，明确停止或重启会断开全部会话。
+
+Wayland 仅在用户启用快捷键后连接当前会话的 GlobalShortcuts 接口，按系统给出的实际触发键显示状态，检查信号发送者、会话及动作标识。手动绑定用独立 CLI 命令，启用状态和组合键须与当前配置一致。成对的按下和松开若丢失后者，服务在 15 秒后闭麦。
 
 `LocalControl` 使用按本机用户和配置目录区分的命名管道，客户端和服务端都要求同一系统用户。管道名中的摘要只用来区分配置。每个实例最多同时处理四个请求，每条连接只接收一条带长度的命令，限制请求与响应大小和等待时间。相同系统用户下的进程均可能修改音频、控制静音、查看配对请求和允许连接，请保护好本机账号。没有新增局域网管理端口。可用命令和终端交互见 [CLI 与 TUI](cli.md)。
 
@@ -65,11 +69,11 @@ flowchart LR
 
 | 目录 | 实现 |
 | --- | --- |
-| `src/Desktop/Wasapi.cs` | C# 用 LibraryImport、COM 虚表和共享事件模式调用 Core Audio。采集默认或指定渲染设备的 loopback，也可打开录音端点。不使用运行时 COM 包装或内核驱动。 |
-| `src/Desktop/PipeWire.cs` | C# 调用 PipeWire 0.3 C ABI，直接创建音频流、Audio/Sink 和 Audio/Source。虚拟节点绑定流的生命周期，关闭连接后释放。刷新设备时才调用可选的 pw-dump。 |
-| `src/Desktop/Linux/PulseAudioBackend.cs`、`PulseStream.cs` | 旧版 Linux 使用 libpulse 主循环，直接读写 PCM。pactl 枚举设备并为每个连接创建独立空输出与重映射输入，挂接虚拟麦克风前先协商设备延迟。 |
-| `src/Desktop/DevicePcm.cs` | Windows 10 1703 之前使用定时轮询读取 WASAPI 回环设备的浮点混音格式。单声道复制、环绕声下混、任意分块重采样与 macOS 采集共用转换器。 |
-| `src/Desktop/Mac` | 通过 LibraryImport 接入 AUHAL。按设备 UID 枚举输入、输出与虚拟线。系统声音使用私有 [Core Audio Tap](https://developer.apple.com/documentation/coreaudio/capturing-system-audio-with-core-audio-taps) 和临时聚合设备。 |
+| `src/Cli/Wasapi.cs` | C# 用 LibraryImport、COM 虚表和共享事件模式调用 Core Audio。采集默认或指定渲染设备的 loopback，也可打开录音端点。不使用运行时 COM 包装或内核驱动。 |
+| `src/Cli/PipeWire.cs` | C# 调用 PipeWire 0.3 C ABI，直接创建音频流、Audio/Sink 和 Audio/Source。虚拟节点绑定流的生命周期，关闭连接后释放。刷新设备时才调用可选的 pw-dump。 |
+| `src/Cli/Linux/PulseAudioBackend.cs`、`PulseStream.cs` | 旧版 Linux 使用 libpulse 主循环，直接读写 PCM。pactl 枚举设备并为每个连接创建独立空输出与重映射输入，挂接虚拟麦克风前先协商设备延迟。 |
+| `src/Cli/DevicePcm.cs` | Windows 10 1703 之前使用定时轮询读取 WASAPI 回环设备的浮点混音格式。单声道复制、环绕声下混、任意分块重采样与 macOS 采集共用转换器。 |
+| `src/Cli/Mac` | 通过 LibraryImport 接入 AUHAL。按设备 UID 枚举输入、输出与虚拟线。系统声音使用私有 [Core Audio Tap](https://developer.apple.com/documentation/coreaudio/capturing-system-audio-with-core-audio-taps) 和临时聚合设备。 |
 | `src/Android` | AudioRecord、AudioTrack、MediaProjection，接入系统播放捕获、音频焦点、可选语音处理、前台服务和通知。Android 重新打开应用不会默认开始录音。 |
 | `src/Browser` | AwAUI WebAssembly AOT 界面控制会话和偏好。Dedicated Worker 处理 WebRTC DataChannel 或 WSS 及麦克风编码，AudioWorklet 重排、解码、补偿时钟并输出。两者直连，编译后的 Opus 模块在两边各有独立内存。两个方向都使用 PCM 时不加载 Opus。 |
 | `src/UI` | AwAUI 共享视图，原生端使用 Arc 图标。音质和缓冲选择器在原生端与网页复用。波形、电平和统计曲线按绘制帧刷新，复用历史采样，关闭弹窗不影响音频。 |

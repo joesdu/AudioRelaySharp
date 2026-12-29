@@ -30,7 +30,7 @@ public sealed partial class Studio
                 popup = "stats";
             },"square") : null, link.Connected && !link.Browser ? B("",A.SlidersHorizontal,() =>
             { editing = link; custom = C.Preferred(link.Identity, link.Incoming); popup = "route"; },"square") : null,
-                B("断开", null, link.Disconnect, "small"))));
+                B("断开", null, () => Engine.Disconnect(link), "small"))));
         card.Key = link.Key;
         if (!link.Connected || r == null)
         {
@@ -45,7 +45,7 @@ public sealed partial class Studio
         if (link.RoutingRequested)
             card.Children.Add(D("split wrap notice", T("对方听到了自己的声音，请检查防耳返路由。", "grow"),
                 B("查看路由", A.Zap, () => OpenScene(true, link), "small main"),
-                B("", A.X, () => link.RoutingRequested = false, "square ghost")));
+                B("", A.X, () => Engine.DismissRouting(link), "square ghost")));
         if (m.MicSource || m.MicSink || r.Send && r.Receive)
             card.Children.Add(D("row wrap",
                 m.MicSource || m.MicSink ? MicButton() : null,
@@ -57,30 +57,31 @@ public sealed partial class Studio
         if (r.Receive && m.RemoteGain != 100)
             card.Children.Add(Metric(() => m.RemoteGain,
                 v => (C.English ? "Remote level · " : "远端音量 · ") + v + "%", "quiet"));
-        if (r.Send) card.Children.Add(Mix(true, r.Source, m));
-        if (r.Receive) card.Children.Add(Mix(false, r.Sink, m));
+        if (r.Send) card.Children.Add(Mix(true, r.Source, link));
+        if (r.Receive) card.Children.Add(Mix(false, r.Sink, link));
         Node Stat(string title, Node value) => D("stack", T(title,"tiny"), value);
         card.Children.Add(D("split wrap",
             r.Codec == r.Transmit ? Stat("传输格式", T($"{r.Codec.Label()} · {r.Codec.PacketMs()} ms","strong")) :
                 Stat("发送 / 接收", T($"{r.Transmit.Label()} / {r.Codec.Label()}", "strong")),
             Stat("控制往返", Metric(() => m.Rtt, static v => v + " ms")),
             Stat("收发合计", Metric(() => m.Bitrate, static v => v + " kbps")),
-            r.Receive ? Stat("排队", Metric(() => m.Queue.QueuedMs, static v => v + " ms")) : null,
-            r.Receive ? Stat("缺帧 / 迟到", Metric(() => (m.Queue.Missing, m.Queue.Late), static v => $"{v.Missing} / {v.Late}")) : null,
+            r.Receive ? Stat("排队", Metric(() => m.Reading.QueuedMs, static v => v + " ms")) : null,
+            r.Receive ? Stat("缺帧 / 迟到", Metric(() => (m.Reading.Missing, m.Reading.Late), static v => $"{v.Missing} / {v.Late}")) : null,
             Stat("音频包 ↑ / ↓", Metric(() => (m.Sent, m.Received), static v => $"{v.Sent} / {v.Received}"))));
         return card;
     }
-    Node Mix(bool send, string id, Meter m)
+    Node Mix(bool send, string id, Link link)
     {
+        var m = link.Stats;
         bool muted = send ? m.MuteInput : m.Mute;
         int volume = send ? m.SendVolume : m.Volume;
 
         return D("col",
             D("split",D("row grow",I(send ? A.ArrowUp : A.ArrowDown),T(L(send ? "发送 · " : "接收 · ") + L(DeviceName(id,send)),"grow"),
             T(volume + "%","quiet")), B(muted ? "恢复" : "静音", muted ? A.BellOff : A.Volume2,
-                () => { if (send) m.MuteInput = !m.MuteInput; else m.Mute = !m.Mute; }, muted ? "small stop" : "small")),
+                () => Engine.Mix(link, send ? MixControl.MuteSend : MixControl.MuteReceive, muted ? 0 : 1), muted ? "small stop" : "small")),
             new AwAUI.Controls.Slider { Minimum=0, Maximum=150, Value=volume, ValueChanged=v =>
-            { if (send) m.SendVolume = (int)v; else m.Volume = (int)v; Invalidate(); } },
+            { Engine.Mix(link, send ? MixControl.Send : MixControl.Receive, (int)v); Invalidate(); } },
             motion.Canvas("meter", context =>
                 StudioArt.DrawMeter(context, m.HasAudio ? (send ? m.Input : m.Output) : 0, motion.Theme, motion.Dark)));
     }
@@ -141,6 +142,11 @@ public sealed partial class Studio
         var language = Tabs(["简体中文","English"], C.English ? 1 : 0, i => Update(c => c with { English = i == 1 }));
         if (!ShortSettings)
             body.Children.Add(D("split", T("设置","h1"), D("languages", language)));
+        if (host.Service is { } service)
+        {
+            body.Children.Add(ServiceCard(service));
+            body.Children.Add(D("card", ShortcutField()));
+        }
         var themes = new ThemePicker(L, motion);
         var gallery = themes.Gallery(PaletteColumns,
             key => Update(c => c with { Theme = key }), SetDark);
@@ -165,13 +171,31 @@ public sealed partial class Studio
             !OperatingSystem.IsAndroid() ? Toggle("启动时连接","启动应用后连接已保存的设备",C.AutoStart,v => Update(c => c with {AutoStart=v})) : null,
             Toggle("减少动态效果","关闭装饰动画，降低波形刷新频率",C.ReduceMotion,v=>Update(c=>c with { ReduceMotion=v })),
             host.TrayAvailable ? Toggle("关闭到托盘","关闭窗口后继续传输音频",C.Tray,v=> Update(c=>c with{Tray=v})) : null,
-            Line(), D("split wrap", T(C.English ? $"{C.Saved.Length} saved · {C.Trusted.Length} permissions" : $"已记住 {C.Saved.Length} 台主机 · {C.Trusted.Length} 条授权","quiet"),
+            Line(), D("split wrap", T(C.English ? $"{C.Saved.Length} saved · {Prefs.Grants} permissions" : $"已记住 {C.Saved.Length} 台主机 · {Prefs.Grants} 条授权","quiet"),
                 B("清除配对和历史记录",A.Trash2,()=>popup="forget","small")));
         body.Children.Add(D(mobile ? "col" : "columns preferences",identity,options));
         if (OperatingSystem.IsAndroid())
         {
             var state = TransferContext.For(C, Engine.Hosting, Engine.Links);
             var playback = state.CanReceive ? null : "选择接收设备后可用";
+            if (host.OpenBatterySettings is { } open)
+            {
+                void Go(bool list) { if (!open(list)) Toast("请在系统设置中打开应用信息。"); }
+                var status = host.Battery switch
+                {
+                    BatteryPolicy.Exempt => "已忽略电池优化",
+                    BatteryPolicy.Optimized => "电池优化已开启",
+                    BatteryPolicy.Restricted => "后台运行受限",
+                    _ => "请检查系统设置"
+                };
+                body.Children.Add(D("card",
+                    D("split wrap", T("后台运行", "h2"), T(status, host.Battery == BatteryPolicy.Restricted ? "danger" : "bright")),
+                    T(host.Battery == BatteryPolicy.Exempt ? "已允许后台使用。传输时请保留常驻通知，便于随时停止。" :
+                        "锁屏后声音中断？打开应用信息，进入「电池」或「应用电池用量」。点「允许后台使用」这一行，开启后可选择「不受限制」。", "quiet"),
+                    B("应用信息", A.Settings, () => Go(false), "secondary"),
+                    T("也可在系统列表中选「所有应用」，找到 AudioRelaySharp，允许后台使用或选择「不优化」。这可能增加耗电。", "quiet"),
+                    B("电池优化设置", A.ExternalLink, () => Go(true))));
+            }
             body.Children.Add(D("card",T("音频设备偏好","h2"),
                 Toggle("低延迟播放","使用低延迟路径。若声音断续，可关闭并重新连接",C.LowLatency,v => Update(c=>c with { LowLatency = v }), playback),
                 Toggle("请求音频焦点","其他播放器或来电打断时降低音量或暂停播放",C.AudioFocus,v => Update(c=>c with { AudioFocus = v }), playback),
@@ -194,7 +218,7 @@ public sealed partial class Studio
     void Copy(string address) => Run(async () => Toast(await Platform.Clipboard.SetTextAsync(address) ? "已复制到剪贴板" : "剪贴板不可用"));
     Node Sheet(string title, params Node?[] content)
     {
-        bool back = popup is "buffer" or "models" or "trial" or "equalizer" || (popup is "quality" or "modes" or "uplink" && pickerParent.Length > 0);
+        bool back = popup == "shortcut" && shortcutParent.Length > 0 || popup is "buffer" or "models" or "trial" or "equalizer" || (popup is "quality" or "modes" or "uplink" && pickerParent.Length > 0);
         var dismiss = B("",back ? A.ArrowLeft : A.X, CloseSheet,"square ghost");
         dismiss.AriaLabel = L(back ? "返回" : "关闭窗口");
         var items = D("sheetbody");
@@ -209,7 +233,7 @@ public sealed partial class Studio
     Node Pair(Request r) => D("overlay",D("sheet",D("row",I(A.ShieldCheck),T("确认连接","h2")),
         T(r.Name,"h1"), T(r.Address + " · " + L(r.Description),"quiet"),
         D("blank",T(r.Code,"code")),T("请核对两台设备上的数字，只有完全一致且信任对方时才允许连接。","quiet"),
-        D("split",B("拒绝",A.X,()=>r.Answer(false)),B("确认一致",A.Check,()=>r.Answer(true),"main"))));
+        D("split",B("拒绝",A.X,()=>Engine.Answer(r, false)),B("确认一致",A.Check,()=>Engine.Answer(r, true),"main"))));
 
     Node StatsSheet()
     {
@@ -227,25 +251,24 @@ public sealed partial class Studio
         Node Detail(string title, Node value) => D("split", T(title, "quiet"), value);
         Node PlaybackDetails()
         {
-            var q = m.Queue;
             return D("detail",
-                Detail("网络抖动", Metric(() => Math.Round(q.JitterMs, 2), static v => $"{v:F2} ms")),
+                Detail("网络抖动", Metric(() => Math.Round(m.Reading.JitterMs, 2), static v => $"{v:F2} ms")),
                 Detail("请求缓冲", Metric(() => m.BufferMs, v => v == 0 ? L("自动") : v + " ms")),
-                Detail("目标缓冲 / 峰值", Metric(() => (q.TargetMs, q.PeakQueueMs), static v => $"{v.TargetMs} / {v.PeakQueueMs} ms")),
-                Detail("缓冲依据", Metric(() => q.Constraint, v => L(v switch
+                Detail("目标缓冲 / 峰值", Metric(() => (m.Reading.TargetMs, m.Reading.PeakQueueMs), static v => $"{v.TargetMs} / {v.PeakQueueMs} ms")),
+                Detail("缓冲依据", Metric(() => m.Reading.Constraint, v => L(v switch
                 {
                     BufferConstraint.Adaptive => "自动调整", BufferConstraint.Device => "设备回调",
                     BufferConstraint.Speech => "语音帧", BufferConstraint.Burst => "成批到达", _ => "按设置"
                 }))),
-                Detail("播放回调", Metric(() => m.Playback.Quantum / Audio.Channels, v => v == 0 ? "—" : v + L(" 帧"))),
-                Detail("缺帧 / 迟到 / 丢弃", Metric(() => (q.Missing, q.Late, q.Skipped), static v => $"{v.Missing} / {v.Late} / {v.Skipped}")),
-                Detail("重新缓冲", Metric(() => q.Starvations, static v => v.ToString())),
-                Detail("时钟补偿", Metric(() => Math.Round(m.Drift.Ppm), static v => $"{v:F0} ppm")),
-                OperatingSystem.IsAndroid() ? Detail("播放设备欠载", Metric(() => m.Playback.HardwareUnderruns, static v => v.ToString())) : null);
+                Detail("播放回调", Metric(() => m.Reading.Quantum / Audio.Channels, v => v == 0 ? "—" : v + L(" 帧"))),
+                Detail("缺帧 / 迟到 / 丢弃", Metric(() => (m.Reading.Missing, m.Reading.Late, m.Reading.Skipped), static v => $"{v.Missing} / {v.Late} / {v.Skipped}")),
+                Detail("重新缓冲", Metric(() => m.Reading.Starvations, static v => v.ToString())),
+                Detail("时钟补偿", Metric(() => Math.Round(m.Reading.Ppm), static v => $"{v:F0} ppm")),
+                OperatingSystem.IsAndroid() ? Detail("播放设备欠载", Metric(() => m.Reading.HardwareUnderruns, static v => v.ToString())) : null);
         }
         return Sheet("传输详情",T(link.Name,"h3"),
             D("split", Metric(() => m.Rtt, v => L("往返 ") + v + " ms", "comparison"),
-                receiving ? Metric(() => m.Queue.QueuedMs, v => L("排队 ") + v + " ms", "bright") : null,
+                receiving ? Metric(() => m.Reading.QueuedMs, v => L("排队 ") + v + " ms", "bright") : null,
                 Metric(() => chartLimit, static v => v + " ms", "tiny")),
             chart,T("曲线展示最近约 19 秒。往返时间不包含设备和音频缓冲延迟。","quiet"),
             Detail("编解码器", Metric(() => m.CodecBackend, static v => v.Length == 0 ? "—" : v)),
@@ -254,14 +277,14 @@ public sealed partial class Studio
                     v => v.Congested ? L("拥塞退让") : v.RepairGroup == 0 ? L("待命") :
                         $"1 / {v.RepairGroup}" + (v.Interleaved ? " · " + L("交错") : ""))) : null,
                 link.Route?.Send == true ? Detail("发送修复包", Metric(() => m.ParitySent, static v => v.ToString())) : null,
-                receiving ? Detail("网络丢包 / 已修复", Metric(() => (m.WireLoss, m.Queue.Recovered),
+                receiving ? Detail("网络丢包 / 已修复", Metric(() => (m.WireLoss, m.Reading.Recovered),
                     static v => $"{v.WireLoss} / {v.Recovered}")) : null) : null,
             receiving ? PlaybackDetails() : null,
-            Detail("设备跳帧 / 传输错误", Metric(() => (m.DeviceSkips, m.Errors), static v => $"{v.DeviceSkips} / {v.Errors}")),
+            Detail("设备跳帧 / 传输错误", Metric(() => (m.Reading.DeviceSkips, m.Errors), static v => $"{v.DeviceSkips} / {v.Errors}")),
             !web && link.Route?.Send == true ? D("col",
                 D("split",T("远端播放音量","strong"),T(m.PeerGain + "%","bright")),
                 new AwAUI.Controls.Slider { Minimum=0,Maximum=100,Value=m.PeerGain,
-                    ValueChanged=v => {m.PeerGain=(int)v;Invalidate();} },
+                    ValueChanged=v => {Engine.Mix(link, MixControl.Peer, (int)v);Invalidate();} },
                 T("仅调节对方设备上这一路的音量，不修改系统音量。","quiet")) : null);
     }
 
@@ -269,7 +292,7 @@ public sealed partial class Studio
     {
         var t = selected!;
         var r = connecting!;
-        var peer = Engine.Radar?.Devices.FirstOrDefault(n => n.Device.Key == t.Key &&
+        var peer = Engine.Nearby.FirstOrDefault(n => n.Device.Key == t.Key &&
             (t.Id.Length == 0 || n.Device.Id == t.Id));
         bool canSend = peer?.Receives != false, canReceive = peer?.Sends != false;
         var active = r with { Source = canSend ? r.Source : "off", Sink = canReceive ? r.Sink : "off" };
@@ -346,7 +369,6 @@ public sealed partial class Studio
                 if (enable && !Engine.Hosting) await Serve(true);
                 if (enable && !Engine.Hosting) return;
                 await host.Web!(enable);
-                Update(c => c with { Web=enable });
             }),C.Web ? "stop" : "main"));
     }
 

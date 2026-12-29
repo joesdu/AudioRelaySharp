@@ -1,75 +1,35 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../Native/Desktop.props"/>
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <ApplicationIcon>../../assets/relay.ico</ApplicationIcon>
-    <PublishAot>true</PublishAot>
-    <OptimizationPreference>Speed</OptimizationPreference>
-    <Win32Desktop Condition="$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win')) or ('$(RuntimeIdentifier)' == '' and $([MSBuild]::IsOSPlatform('Windows')))">true</Win32Desktop>
-    <MacDesktop Condition="$(RuntimeIdentifier.StartsWith('osx')) or ('$(RuntimeIdentifier)' == '' and $([MSBuild]::IsOSPlatform('OSX')))">true</MacDesktop>
-    <DefineConstants Condition="'$(Win32Desktop)' == 'true'">$(DefineConstants);WIN32_DESKTOP</DefineConstants>
-    <DefineConstants Condition="'$(MacDesktop)' == 'true'">$(DefineConstants);MACOS_DESKTOP</DefineConstants>
-    <DefineConstants Condition="'$(Win32Desktop)' != 'true' and '$(MacDesktop)' != 'true'">$(DefineConstants);LINUX_DESKTOP</DefineConstants>
-    <AppleMinOSVersion Condition="'$(MacDesktop)' == 'true'">15.0</AppleMinOSVersion>
-    <UseAotAnywhere Condition="('$(Win32Desktop)' == 'true' and !$([MSBuild]::IsOSPlatform('Windows'))) or ('$(MacDesktop)' == 'true' and !$([MSBuild]::IsOSPlatform('OSX')))">true</UseAotAnywhere>
-    <UseAotAnywhere Condition="'$(RuntimeIdentifier)' == 'linux-x64' or '$(RuntimeIdentifier)' == 'linux-arm64'">true</UseAotAnywhere>
   </PropertyGroup>
-  <PropertyGroup Condition="'$(ArsCompatible)' == 'true'">
-    <!-- These are the baseline names accepted by the .NET 10 native compiler. -->
-    <IlcInstructionSet Condition="$(RuntimeIdentifier.EndsWith('-x64'))">x86-64</IlcInstructionSet>
-    <IlcInstructionSet Condition="$(RuntimeIdentifier.EndsWith('-arm64'))">armv8-a</IlcInstructionSet>
-  </PropertyGroup>
-  <Target Name="ValidateCompatiblePublish" BeforeTargets="PrepareForPublish" Condition="'$(ArsCompatible)' == 'true'">
-    <Error Condition="'$(TargetFramework)' != 'net10.0' or '$(PublishAot)' != 'true' or
-                      ('$(RuntimeIdentifier)' != 'linux-x64' and '$(RuntimeIdentifier)' != 'linux-arm64' and
-                       '$(RuntimeIdentifier)' != 'win-x64' and '$(RuntimeIdentifier)' != 'win-arm64')"
-           Text="Compatible releases require .NET 10 NativeAOT for Linux or Windows x64/arm64." />
-  </Target>
-  <!-- Import the SDK props during restore so a clean cross build obtains the host Zig toolchain.
-       Linux also uses Zig for a reproducible glibc baseline. The package injects its targets via NuGet. -->
-  <Import Project="Sdk.props" Sdk="StuDev.AotAnywhere" Version="1.2.1" Condition="'$(UseAotAnywhere)' == 'true'"/>
-  <Target Name="TargetBionicAbi" AfterTargets="OverwriteTargetTriple" Condition="'$(UseAotAnywhere)' == 'true' and ('$(RuntimeIdentifier)' == 'linux-x64' or '$(RuntimeIdentifier)' == 'linux-arm64')">
-    <!-- Target the oldest supported glibc even on a newer build host. -->
-    <ItemGroup>
-      <LinkerArg Remove="--target=$(TargetTriple)" />
-      <LinkerArg Include="--target=$(TargetTriple).2.27" />
-    </ItemGroup>
-  </Target>
-  <Target Name="UseCrossAppleSysroot" AfterTargets="SetAppleSysroot" Condition="'$(UseAotAnywhere)' == 'true' and '$(MacDesktop)' == 'true'">
-    <PropertyGroup>
-      <SysRoot Condition="'$(SysRoot)' == ''">$(AotAnywhereAppleSysroot)</SysRoot>
-      <UseLdClassicXCodeLinker>false</UseLdClassicXCodeLinker>
-    </PropertyGroup>
-  </Target>
   <ItemGroup>
     <ProjectReference Include="../Service/Relay.Service.csproj" />
     <ProjectReference Include="../UI/Relay.UI.csproj"/>
+    <PackageReference Include="Tmds.DBus.Protocol" Version="0.95.2" Condition="'$(Win32Desktop)' != 'true' and '$(MacDesktop)' != 'true'"/>
     <PackageReference Include="AwAUI.Desktop.App" Version="$(AwVersion)"/>
     <EmbeddedResource Include="../../assets/relay-128.png" LogicalName="Relay.Window.png" Condition="'$(MacDesktop)' != 'true'"/>
     <PackageReference Include="AwAUI.Rhi.Vulkan" Version="$(AwVersion)" Condition="'$(MacDesktop)' != 'true'"/>
     <Compile Include="../Native/VulkanFirstRenderer.cs" Link="VulkanFirstRenderer.cs" Condition="'$(MacDesktop)' != 'true'"/>
-    <Compile Remove="Windows/*.cs" Condition="'$(Win32Desktop)' != 'true'"/>
     <Compile Remove="Mac/*.cs" Condition="'$(MacDesktop)' != 'true'"/>
     <Compile Remove="Linux/*.cs" Condition="'$(Win32Desktop)' == 'true' or '$(MacDesktop)' == 'true'"/>
-    <FrameworkReference Include="Microsoft.AspNetCore.App"/>
+    <ProjectReference Include="../Cli/audiorelaysharp-cli.csproj" ReferenceOutputAssembly="false"
+                      Private="false" OutputItemType="CliAssembly" />
   </ItemGroup>
-  <ItemGroup Condition="'$(ArsOpusRoot)' != ''">
-    <DirectPInvoke Include="arsopus" />
-    <NativeLibrary Include="$(ArsOpusRoot)/$(RuntimeIdentifier)/opus.lib" Condition="'$(Win32Desktop)' == 'true'" />
-    <NativeLibrary Include="$(ArsOpusRoot)/$(RuntimeIdentifier)/libopus.a" Condition="'$(MacDesktop)' == 'true'" />
-  </ItemGroup>
-  <!-- Windows CI and xwin both use the MSVC ABI. AotAnywhere's MinGW linker
-       has its own CRT and is retained for modern Windows development builds. -->
-  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'win-x64' and '$(UseAotAnywhere)' != 'true'">
-    <PackageReference Include="YY-Thunks" Version="1.2.3" PrivateAssets="all" ExcludeAssets="all" GeneratePathProperty="true" />
-    <PackageReference Include="VC-LTL" Version="5.3.1" PrivateAssets="all" ExcludeAssets="all" GeneratePathProperty="true" />
-    <LinkerArg Include="$(PkgYY-Thunks)/build/native/objs/x64/YY_Thunks_for_Win7.obj" />
-    <AdditionalNativeLibraryDirectories Include="$(PkgVC-LTL)/build/native/TargetPlatform/6.0.6000.0/lib/x64" />
-  </ItemGroup>
-  <!-- Unmodified optional MPL library. See THIRD_PARTY.md for its source and license. -->
-  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'win-x64'">
-    <PackageReference Include="MediaToolkit.WebRtc.Native.win-x64" Version="0.24.6.1"
-                      PrivateAssets="all" GeneratePathProperty="true" ExcludeAssets="all" />
-    <None Include="$(PkgMediaToolkit_WebRtc_Native_win-x64)/native/win-x64/datachannel.dll"
-          Link="datachannel.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-  </ItemGroup>
+  <!-- dotnet run needs the sibling apphost and its managed files. There is no
+       assembly reference from the window to the native audio entry point. -->
+  <Target Name="CopyCliForDevelopment" AfterTargets="Build" Condition="'@(CliAssembly)' != '' and '$(DesignTimeBuild)' != 'true'">
+    <PropertyGroup>
+      <CliDir>@(CliAssembly->'%(RootDir)%(Directory)')</CliDir>
+    </PropertyGroup>
+    <ItemGroup>
+      <CliFile Include="$(CliDir)audiorelaysharp-cli*" />
+      <CliFile Include="$(CliDir)datachannel.dll" Condition="Exists('$(CliDir)datachannel.dll')" />
+    </ItemGroup>
+    <Copy SourceFiles="@(CliFile)" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="PublishCli" AfterTargets="Publish">
+    <MSBuild Projects="../Cli/audiorelaysharp-cli.csproj" Targets="Publish"
+             Properties="Configuration=$(Configuration);RuntimeIdentifier=$(RuntimeIdentifier);PublishDir=$([System.IO.Path]::GetFullPath('$(PublishDir)'))" />
+  </Target>
 </Project>

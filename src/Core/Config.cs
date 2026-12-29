@@ -70,6 +70,8 @@ public sealed record Config
     public VoiceOptions Voice { get; init; }
     public bool PushToTalk { get; init; }
     public bool MicHotkeys { get; init; }
+    public string MicShortcut { get; init; } = "Control+Alt+KeyM";
+    public bool StopServiceOnClose { get; init; } = true;
     public bool FloatingMic { get; init; }
     public bool VoiceProcessing { get; init; }
     public bool LowLatency { get; init; } = true;
@@ -125,7 +127,7 @@ public sealed record Config
     internal static bool Fingerprint(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigit);
 }
 
-public sealed class Profile
+public sealed class Profile : IStudioPreferences
 {
     readonly Lock gate = new();
     readonly string file;

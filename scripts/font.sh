@@ -19,5 +19,5 @@ PY
 subset src/Browser/wwwroot/Chinese.otf
 # Keep platform fonts for Latin text. Only add the characters used by this app.
 python3 -c 'import sys; print("".join(sorted(set(c for c in sys.stdin.read() if ord(c)>255))))' \
-  < <(cat src/{Core,Core/Voice,Service,Desktop,Desktop/Mac,Android,UI}/*.cs scripts/release-notes.md) > "$work"
+  < <(cat src/{Core,Core/Voice,Service,Desktop,Desktop/Linux,Cli,Cli/Mac,Android,UI}/*.cs scripts/release-notes.md) > "$work"
 subset src/UI/Chinese.otf

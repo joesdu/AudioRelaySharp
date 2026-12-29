@@ -33,10 +33,11 @@ public sealed partial class Studio
     {
         var mark = D("brandbadge", StudioArt.Mark(theme));
         var brand = D("brand", mark, T("AudioRelaySharp", "wordmark"));
+        bool stopped = host.Service?.Running == false;
         var actions = D("row top-actions",
-            mobile ? null : Badge(ips.Length != 0 ? "局域网在线" : "本机模式", ips.Length > 0),
+            mobile ? null : stopped ? Badge(OfflineState, false) : Badge(ips.Length != 0 ? "局域网在线" : "本机模式", ips.Length > 0),
             connected ? B("", Engine.Paused ? A.Play : A.Pause, () => Engine.SetPaused(!Engine.Paused), "square solid") : null,
-            B("", C.Dark ? A.Sun : A.Moon, () => SetDark(!C.Dark), "square ghost"));
+            stopped ? null : B("", C.Dark ? A.Sun : A.Moon, () => SetDark(!C.Dark), "square ghost"));
         if (modal)
         {
             LockActions(nav);
@@ -99,7 +100,7 @@ public sealed partial class Studio
     Div WindowButtons()
     {
         bool maximized = titleWindow?.IsMaximized == true;
-        bool toTray = host.Background || host.TrayAvailable && C.Tray;
+        bool toTray = host.TrayAvailable && C.Tray;
         return D("caption-buttons", D("caption-divider"),
             CaptionButton("minimize", host.MinimizeToBackground ? "最小化到后台，再次启动应用可恢复窗口" : "最小化", A.Minus, () =>
             {

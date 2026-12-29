@@ -1,5 +1,6 @@
 using AwAUI;
 using AwAUI.Platform;
+using AwAUI.Threading;
 using AwAUI.UI;
 using AwAUI.Svg;
 using AwAUI.Themes.Fluent;
@@ -12,13 +13,18 @@ using Svg = AwAUI.UI.Svg;
 namespace Relay;
 
 // App-specific capabilities stay in the platform heads. The view never owns an audio device.
-public sealed class StudioHost(RelayEngine engine)
+public enum BatteryPolicy { Unknown, Optimized, Exempt, Restricted }
+
+public sealed class StudioHost(IStudioSession engine)
 {
-    public RelayEngine Engine => engine;
+    public IStudioSession Engine => engine;
     public Func<bool, Task>? Web { get; init; }
     public Func<string, Task>? Prepare { get; init; }
+    public BatteryPolicy Battery { get; set; }
+    public Func<bool, bool>? OpenBatterySettings { get; init; }
     public Func<bool, bool>? FloatingMic { get; init; }
-    public Func<VoiceControl, CancellationToken, Task>? HoldShortcut { get; set; }
+    public Func<IStudioVoice, MicGesture, CancellationToken, Task>? HoldShortcut { get; set; }
+    public IWaylandKeys? WaylandKeys { get; set; }
     public Func<string, Task<string>>? Usb { get; init; }
     public ICableSetup? Cable { get; init; }
     public Action<Window>? MountWindow { get; init; }
@@ -27,7 +33,7 @@ public sealed class StudioHost(RelayEngine engine)
     public Action<bool>? ApplyDarkMode { get; init; }
     public Action? StopService { get; init; }
     public Func<string>? WebUrl { get; init; }
-    public bool Background { get; init; }
+    public IDesktopService? Service { get; init; }
     public bool TrayAvailable { get; set; }
 }
 
@@ -67,8 +73,8 @@ public sealed class StudioApp(StudioHost host) : Application
 
 public sealed partial class Studio(StudioHost host) : Component
 {
-    RelayEngine Engine => host.Engine;
-    Profile Prefs => Engine.Profile;
+    IStudioSession Engine => host.Engine;
+    IStudioPreferences Prefs => Engine.Profile;
     Config C => Prefs.Read;
     protected override string? GlobalStyleSheet => StudioStyle.Css;
     readonly StudioMotion motion = new();
@@ -105,6 +111,7 @@ public sealed partial class Studio(StudioHost host) : Component
             if (currentPopup == "stats") chartMeter = null;
             ReleaseTalk();
             if (currentPopup == "trial") StopTrial();
+            if (currentPopup == "shortcut") EndRecording();
             currentPopup = value;
         }
     }
@@ -131,13 +138,14 @@ public sealed partial class Studio(StudioHost host) : Component
         if (HostWindow is { } win)
         {
             host.MountWindow?.Invoke(win);
+            if (!OperatingSystem.IsAndroid() && Root is { } root) AttachKeyboard(root, win);
             if (CustomTitleBar) AttachTitleBar(win);
         }
         SetTheme();
         if (C.MicHotkeys && !OperatingSystem.IsAndroid()) BindShortcut(true, false);
         motion.Mount(Root?.Host);
         backButton = Root?.Host?.Window.GetFeature<IBackButtonService>();
-        RefreshDevices();
+        if (host.Service?.Running != false) RefreshDevices();
         var dispatcher = Root?.Host?.Dispatcher;
         updates = new UpdatePanel(C.Updates, value => Prefs.Update(c => c with { Updates = value }),
             L, Invalidate, Platform, dispatcher, automatic =>
@@ -155,7 +163,8 @@ public sealed partial class Studio(StudioHost host) : Component
                 if (Root == null) return;
                 var now = Environment.TickCount64;
                 if (volumeDraft != null && now - volumeChanged > 350) FlushVolume();
-                if (!motion.Visible) { ReleaseTalk(); return; }
+                if (host.Service?.Tick(motion.Visible) == true) ServiceChanged();
+                if (!motion.Visible) { ReleaseTalk(); EndLocal(); return; }
                 bool finishedScan = scanUntil != 0 && now >= scanUntil;
                 if (finishedScan) scanUntil = 0;
                 motion.SlowTick();
@@ -163,14 +172,14 @@ public sealed partial class Studio(StudioHost host) : Component
 
                 var links = Engine.Links;
                 var request = Engine.Requests.FirstOrDefault();
-                if (links.Length == 0 && request == null) updates?.Tick();
+                if (host.Service?.Running != false && links.Length == 0 && request == null) updates?.Tick();
                 bool stats = popup == "stats" && request == null && editing?.Connected == true;
                 bool sampled = stats && now - chartSampleAt >= ChartPeriod;
                 if (sampled)
                 {
                     var m = editing!.Stats;
                     if (m != chartMeter) ResetChart(m);
-                    if (editing.Route?.Receive == true) Sample(queueHistory, m.Queue.QueuedMs);
+                    if (editing.Route?.Receive == true) Sample(queueHistory, m.Reading.QueuedMs);
                     Sample(rttHistory, m.Rtt);
                     float max = Math.Max(queueHistory.Max(), rttHistory.Max());
                     chartLimit = Math.Max(20f, MathF.Ceiling(max / 10) * 10);
@@ -182,8 +191,8 @@ public sealed partial class Studio(StudioHost host) : Component
                 var fingerprint = HashCode.Combine(request, Engine.Status, Engine.Hosting, C, NarrowLayout,
                     now < expires, LocalAddress, Engine.Paused);
                 fingerprint = HashCode.Combine(fingerprint, Engine.Voice.Muted, Engine.Voice.Warning, voiceProgress);
-                if (tab == 2) fingerprint = HashCode.Combine(fingerprint, PaletteColumns, ShortSettings);
-                foreach (var item in Engine.Radar?.Devices ?? [])
+                if (tab == 2) fingerprint = HashCode.Combine(fingerprint, PaletteColumns, ShortSettings, host.Battery);
+                foreach (var item in Engine.Nearby)
                     fingerprint = HashCode.Combine(fingerprint, item.Device, item.Sends, item.Receives);
                 foreach (var l in links)
                 {
@@ -231,8 +240,10 @@ public sealed partial class Studio(StudioHost host) : Component
         StopTrial();
         voiceJob?.Cancel();
         timer?.Dispose();
+        viewContext = null;
         updates?.Dispose();
         updates = null;
+        DetachKeyboard();
         DetachTitleBar();
         motion.Dispose();
         refreshMetrics.Clear();
@@ -249,16 +260,17 @@ public sealed partial class Studio(StudioHost host) : Component
     }
     void RefreshDevices()
     {
+        if (host.Service?.Running == false || serviceBusy) return;
         if (loading) { refreshAgain = true; return; }
         loading = true;
         RefreshIps();
-        Engine.Radar?.Refresh();
+        Engine.Scan();
         var dispatcher = Root?.Host?.Dispatcher;
         _ = Task.Run(() =>
         {
             try
             {
-                var list = Engine.Backend.Devices();
+                var list = Engine.Devices();
                 dispatcher?.Post(() => Loaded(list, null));
             }
             catch (Exception e) { dispatcher?.Post(() => Loaded(null, e)); }
@@ -300,11 +312,36 @@ public sealed partial class Studio(StudioHost host) : Component
         catch (Exception ex) { Toast(ex.Message); }
         Invalidate();
     }
-    async void Run(Func<Task> action)
+    // Desktop AwAUI does not install a SynchronizationContext. Scope one
+    // to UI actions so their continuations (including inside the lambda)
+    // can update controls, register shortcuts and call platform services.
+    sealed class ViewContext(IDispatcher dispatcher) : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback callback, object? state) =>
+            dispatcher.Post(() => Invoke(callback, state));
+
+        public void Invoke(SendOrPostCallback callback, object? state)
+        {
+            var previous = Current;
+            SetSynchronizationContext(this);
+            try { callback(state); }
+            finally { SetSynchronizationContext(previous); }
+        }
+    }
+
+    ViewContext? viewContext;
+    void Run(Func<Task> action)
+    {
+        if (Root?.Host?.Dispatcher is not { } dispatcher) return;
+        if (SynchronizationContext.Current != null) Execute(action);
+        else (viewContext ??= new(dispatcher)).Invoke(_ => Execute(action), null);
+    }
+
+    async void Execute(Func<Task> action)
     {
         try { await action(); }
-        catch (Exception e) { Toast(e.Message); }
-        Invalidate();
+        catch (Exception e) { if (Root != null) Toast(e.Message); }
+        if (Root != null) Invalidate();
     }
     void Update(Func<Config,Config> update) => Do(() => Prefs.Update(update));
 
@@ -355,6 +392,7 @@ public sealed partial class Studio(StudioHost host) : Component
         mobile = NarrowLayout;
         var links = Engine.Links;
         var request = Engine.Requests.FirstOrDefault();
+        if (request != null) { EndRecording(); EndLocal(); }
         if (request != null || !C.PushToTalk || links.Length == 0 && popup != "voice") ReleaseTalk();
         var nav = D("nav", Nav("传输台", A.Activity, 0), Nav("音频路由", A.SlidersHorizontal, 1), Nav("设置", A.Settings, 2));
         var body = D("body");
@@ -366,7 +404,9 @@ public sealed partial class Studio(StudioHost host) : Component
             body.Children.Add(D("split notice", action == null ? T(status,"grow") : D("stack grow",T(status),action),
                 B("",A.X,() => { Engine.Status = ""; expires = 0; }, "square ghost")));
         }
-        switch (tab)
+        if (host.Service is { } service && (!service.Running || serviceBusy))
+            body.Children.Add(ServiceCard(service));
+        else switch (tab)
         {
             case 0:
                 if (updates?.Announcement(mobile) is { } update) body.Children.Add(update);
@@ -387,6 +427,7 @@ public sealed partial class Studio(StudioHost host) : Component
         }
         Node? overlay = request != null ? Pair(request) : popup switch
         {
+            "service" => ServiceSheet(), "shortcut" => ShortcutSheet(),
             "scene" => SceneSheet(), "voice" => VoiceSheet(), "models" => ModelsSheet(),
             "trial" => TrialSheet(), "equalizer" => EqualizerSheet(), "uplink" => UplinkSheet(),
             "updates" => updates?.Dialog(CloseSheet),
@@ -407,6 +448,12 @@ public sealed partial class Studio(StudioHost host) : Component
         var app = D("app hue-" + theme.Key + (cfg.ReduceMotion ? " still" : "") + (mobile ? " mobile" : "") + (OperatingSystem.IsAndroid() ? " android" : "") + (CustomTitleBar ? " extended" : "") + (cfg.Dark ? "" : " light"),
             top, stage, mobile ? nav : null, overlay);
         if (resize) AddResizeHandles(app);
+        if (!OperatingSystem.IsAndroid())
+        {
+            app.TabIndex = -1;
+            app.Ref = keyTarget;
+            app.OnKeyUpCapture = ShortcutUp;
+        }
         app.OnKeyDown = e =>
         {
             if (e.Key == "Escape" && popup.Length != 0 && request == null && !e.DefaultPrevented)
@@ -460,18 +507,16 @@ public sealed partial class Studio(StudioHost host) : Component
         if (enable && C.HostSink == "off" && C.HostSource == "off")
         { tab = 1; Toast("请先选择要共享的音频源或接收设备"); return; }
         if (enable && host.Prepare != null) await host.Prepare(C.HostSource);
-        Engine.Serve(enable);
-        Update(c => c with { Host = enable, Web = enable && c.Web });
+        await Engine.ShareAsync(enable);
         if (!enable)
         {
-            if (host.Web != null) await host.Web(false);
             if (Engine.Links.All(x => x.Incoming)) host.StopService?.Invoke();
         }
     }
     Node Peers(Link[] links)
     {
         bool scanning = scanUntil > Environment.TickCount64;
-        var nearby = Engine.Radar?.Devices ?? [];
+        var nearby = Engine.Nearby;
         var list = nearby.Select(x => x.Device).Concat(C.Saved).DistinctBy(d => d.Id.Length > 0 ? d.Id : d.Key)
             .Where(t => links.All(l => l.Key != t.Key && (t.Id.Length == 0 || t.Id != l.Identity))).ToArray();
         var card = D("card", D("split", D("row", T("附近设备","h2"), T(list.Length.ToString(), "pill")),
@@ -512,7 +557,7 @@ public sealed partial class Studio(StudioHost host) : Component
     }
     void ChangeVolume(int value)
     {
-        foreach (var l in Engine.Links) if (l.Route?.Receive == true) l.Stats.Volume = value;
+        foreach (var l in Engine.Links) if (l.Route?.Receive == true) Engine.Mix(l, MixControl.Receive, value);
         volumeDraft = value;
         volumeChanged = Environment.TickCount64;
         Invalidate();

@@ -64,7 +64,7 @@ internal sealed class ChannelMix
     public volatile bool Mute, MuteInput;
 }
 
-public sealed class Meter(EncodingMode mode = EncodingMode.Pcm)
+public sealed partial class Meter(EncodingMode mode = EncodingMode.Pcm)
 {
     // A pending link needs mixer state but has no negotiated direction yet.
     // Prepare the active buffers before publishing a session to the network or
@@ -106,7 +106,7 @@ public sealed class Meter(EncodingMode mode = EncodingMode.Pcm)
     public AudioRing Playback => LazyInitializer.EnsureInitialized(ref playback, static () => new AudioRing());
     public long DeviceSkips => (capture?.Skips ?? 0) + (playback?.Skips ?? 0);
     public readonly DriftCorrector Drift = new();
-    public long Started { get; } = Environment.TickCount64;
+    public long Started { get; internal init; } = Environment.TickCount64;
     public bool HasAudio => LastAudio != 0 && Environment.TickCount64 - LastAudio < 1500;
 }
 

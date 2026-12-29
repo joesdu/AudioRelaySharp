@@ -4,7 +4,7 @@ namespace Relay;
 
 // The control plane swaps whole processors. The media thread takes one
 // volatile reference per packet and owns all of its filter and GRU state.
-public sealed class VoiceControl
+public sealed class VoiceControl : IStudioVoice
 {
     readonly Profile profile;
     readonly Lock gate = new(), apply = new();

@@ -8,7 +8,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IsAotCompatible>true</IsAotCompatible>
     <RootNamespace>Relay</RootNamespace>
-    <Version>0.6.0</Version>
+    <Version>0.6.1</Version>
     <AwVersion>0.3.28</AwVersion>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>

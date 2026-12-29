@@ -22,7 +22,7 @@ import upx_pack
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = ET.parse(ROOT / "Directory.Build.props").findtext(".//Version")
-MAC_MINIMUM = ET.parse(ROOT / "src/Desktop/AudioRelaySharp.csproj").findtext(".//AppleMinOSVersion")
+MAC_MINIMUM = ET.parse(ROOT / "src/Native/Desktop.props").findtext(".//AppleMinOSVersion")
 NAME = f"AudioRelaySharp-{VERSION}"
 COMPATIBLE = "-compatible"
 EDITIONS = ("", COMPATIBLE)
@@ -39,7 +39,7 @@ SOURCE_FILES = ("LICENSE", ".gitignore", ".gitattributes", "README.md", "README.
                 "AudioRelaySharp.slnx", "Directory.Build.props", "global.json", "scripts/compatible/global.json",
                 "scripts/aur/PKGBUILD.in")
 SOURCE_DIRS = (".github", "assets", "docs", "licenses", "scripts", "src", "tests")
-SOURCE_SUFFIXES = {".cs", ".csproj", ".ico", ".icns", ".svg", ".png", ".otf", ".md", ".txt",
+SOURCE_SUFFIXES = {".cs", ".csproj", ".props", ".ico", ".icns", ".svg", ".png", ".otf", ".md", ".txt",
                    ".sh", ".py", ".xml", ".css", ".html", ".js", ".mjs", ".desktop", ".wasm", ".c",
                    ".iss", ".isl", ".ps1", ".yml", ".yaml", ".cmake"}
 SKIP_DIRS = {"bin", "obj", "TestResults", "__pycache__", ".git", ".vs", ".idea", "node_modules"}
@@ -95,10 +95,12 @@ def publish(project: str, destination: Path, rid: str | None = None, *, compatib
 def check_desktop_runtime(exe: bytes, compatible: bool):
     # Check prebuilt input too. A renamed standard binary cannot run on the
     # older CPUs, even though its PE/ELF machine and OS version are identical.
-    major = 10 if compatible else 11
-    framework = f".NETCoreApp,Version=v{major}.0".encode("ascii")
-    if framework not in exe or (compatible and b".NETCoreApp,Version=v11.0" in exe):
-        raise SystemExit(f"Expected a .NET {major} NativeAOT desktop executable")
+    # Use the --version label retained by LocalControl.PrintVersion in both
+    # binaries. The thin GUI may contain no framework attributes after trimming.
+    editions = ("Standard  ·  .NET 11".encode(), "Compatible  ·  .NET 10".encode())
+    expected = editions[compatible]
+    if expected not in exe or editions[not compatible] in exe or (compatible and b".NETCoreApp,Version=v11.0" in exe):
+        raise SystemExit(f"Expected a {expected.decode()} NativeAOT desktop executable")
 
 
 def zip_folder(staging: Path, result: Path):
@@ -181,7 +183,7 @@ def package(target, options, temp, web):
         arm = options.mac_arm64_dir or publish("Desktop", temp / "native-osx-arm64", "osx-arm64", opus=opus)
         x64 = options.mac_x64_dir or publish("Desktop", temp / "native-osx-x64", "osx-x64", opus=opus)
         for folder in (arm, x64):
-            native_opus.check_image((folder / macos.EXECUTABLE).read_bytes())
+            native_opus.check_image((folder / macos.CLI).read_bytes())
         macos.bundle(staging, arm, x64, ROOT / "assets/relay.icns", VERSION, MAC_MINIMUM, options.mac_identity)
     elif target != "web":
         compatible = target.endswith(COMPATIBLE)
@@ -194,17 +196,18 @@ def package(target, options, temp, web):
         out = out or publish("Desktop", temp / ("native-" + target), rid, compatible=compatible,
                              opus=opus if win else None)
         exe = "AudioRelaySharp.exe" if win else "AudioRelaySharp"
-        image = (out / exe).read_bytes()
-        check_desktop_runtime(image, compatible)
+        cli = "audiorelaysharp-cli.exe" if win else "audiorelaysharp-cli"
+        for name in (exe, cli):
+            image = (out / name).read_bytes()
+            check_desktop_runtime(image, compatible)
+            if win and name == cli:
+                native_opus.check_image(image)
+            upx_pack.pack(out / name, staging / name)
         if win:
-            native_opus.check_image(image)
-        upx_pack.pack(out / exe, staging / exe)
-        if win:
-            # Interactive cmd.exe and PowerShell do not always wait for
-            # GUI-subsystem executables. A batch launcher keeps stdin and
-            # redirected output usable without shipping a second runtime.
+            # Keep existing scripts and interactive console users on the
+            # same command, now pointing straight at the console executable.
             (staging / "ars.cmd").write_text(
-                '@echo off\n"%~dp0AudioRelaySharp.exe" %*\nexit /b %errorlevel%\n',
+                '@echo off\n"%~dp0audiorelaysharp-cli.exe" %*\nexit /b %errorlevel%\n',
                 encoding="ascii", newline="\r\n")
             installers.windows_rtc(arch, out, staging)
             if not options.no_vbcable:

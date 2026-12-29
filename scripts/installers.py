@@ -87,6 +87,7 @@ def linux_tree(staging: Path, base: Path) -> Path:
     shutil.copytree(staging, dest)
     (base / "usr/bin").mkdir(parents=True)
     (base / "usr/bin/audiorelaysharp").symlink_to("../lib/audiorelaysharp/AudioRelaySharp")
+    (base / "usr/bin/audiorelaysharp-cli").symlink_to("../lib/audiorelaysharp/audiorelaysharp-cli")
     desktop = base / "usr/share/applications/AudioRelaySharp.desktop"
     desktop.parent.mkdir(parents=True)
     shutil.copyfile(ROOT / "scripts/AudioRelaySharp.desktop", desktop)

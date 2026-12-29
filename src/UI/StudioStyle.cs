@@ -178,6 +178,10 @@ public static class StudioStyle
     .app .entry { height: 40px; flex: 1; min-width: 0; background-color: var(--bg); color: var(--ink);
         border: 1px solid var(--line); border-radius: 10px; }
     .app .entry:hover { background-color: var(--bg); border-color: var(--muted); }
+    .key-preview { min-height: 64px; padding: 14px; align-items: center; justify-content: center;
+        border-radius: 12px; border: 1px solid var(--line); background-color: var(--bg); }
+    .key-preview.listening { border-color: var(--accent); background-color: var(--halo); }
+    .key-label { text-align: center; font-size: 20px; font-weight: 700; color: var(--accent); }
     .field { width: 100%; min-width: 0; }
     .meter { height: 5px; width: 100%; }
     .chart { height: 94px; width: 100%; }
@@ -317,7 +321,7 @@ public static class StudioStyle
     .chosen .checkcore, .navbtn.active .icon, .swatch.selected .swatch-badge { animation: select 230ms ease-out; }
     .refreshing { color: var(--accent); }
     .refreshing .icon { animation: scan 830ms ease-in-out; }
-    .navbtn, .radio, .btn, .choice, .selectfield, .track, .knob, .chevron, .checkring, .entry, .iconbox, .swatch, .swatch-badge,
+    .navbtn, .radio, .btn, .choice, .selectfield, .track, .knob, .chevron, .checkring, .entry, .key-preview, .iconbox, .swatch, .swatch-badge,
     .app .aw-slider [part="thumb"] {
         transition: background-color 160ms ease-out, color 145ms ease-out, border-color 150ms ease-out,
             transform 160ms cubic-bezier(.2,.8,.25,1), opacity 120ms ease-out, box-shadow 150ms ease-out;

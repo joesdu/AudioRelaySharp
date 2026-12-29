@@ -3,9 +3,8 @@ using System.Text.Json;
 
 namespace Relay;
 
-// One service per profile. The desktop hosts this same instance in either
-// graphical or headless mode. The CLI, TUI and scripts never open audio
-// hardware in the client process or serialize samples over the control pipe.
+// One CLI service per desktop profile. Control clients never open audio
+// hardware or serialize samples over the control pipe.
 public sealed class AudioService(RelayEngine engine, Func<bool, Task> web)
 {
     public const string Help = """
@@ -28,6 +27,7 @@ public sealed class AudioService(RelayEngine engine, Func<bool, Task> web)
           voice eq DB ...                ten bands from 31 Hz to 16 kHz, -12..12
           models [download MODEL | import ABSOLUTE_PATH]
           test-mic raw|processed [KEY]
+          shortcut down|up|toggle CHORD  use the compositor binding from Settings
           set name NAME | set reconnect|autoconnect|ptt on|off
           usb list|on|off [SERIAL]       update            cable install (Windows)
         Use device IDs from devices, link keys from status, and off to disable a direction.
@@ -40,6 +40,7 @@ public sealed class AudioService(RelayEngine engine, Func<bool, Task> web)
     public Action? Activate { get; set; }
     public Action? Shutdown { get; set; }
     public RelayEngine Engine => engine;
+    internal ShortcutControl Shortcuts { get; } = new(engine);
     readonly SemaphoreSlim changes = new(1, 1);
     Profile Profile => engine.Profile;
     Config Config => Profile.Read;
@@ -165,6 +166,8 @@ public sealed class AudioService(RelayEngine engine, Func<bool, Task> web)
                     Activate();
                     return new(true, "Opening AudioRelaySharp");
                 case ["shutdown"]: return new(true, "Stopping AudioRelaySharp");
+                case ["shortcut", "down" or "up" or "toggle", var chord]:
+                    return Shortcuts.Invoke(args[1], chord);
                 case ["mic", var value]:
                     if (!engine.Voice.Mute(value == "toggle" ? null : !Switch(value)))
                         return ServiceReply.Error("Push-to-talk is enabled. Hold the talk button or use set ptt off first.");
@@ -313,7 +316,7 @@ public sealed class AudioService(RelayEngine engine, Func<bool, Task> web)
                 Profile.Update(c => c with { AutoStart = Switch(value) });
                 break;
             case ["set", "ptt", var value]:
-                engine.Voice.SetPushToTalk(Switch(value));
+                Shortcuts.SetPushToTalk(Switch(value));
                 break;
             case ["cable", "install"] when InstallCable != null:
                 var setup = await InstallCable().ConfigureAwait(false);

@@ -32,7 +32,8 @@ This independent project uses its own protocol. Use AudioRelaySharp on the other
 - **Listen, speak, or do both.** Capture system playback or a microphone. Mix and match send and receive directions for each connection. Pause all streams or change individual levels.
 - **Set up a headset in one step.** Quick setup separates the phone mic from computer playback. [See which input to pick in your game or call](docs/guide.md#headset).
 - **Hear what your mic sounds like.** Compare four seconds of raw and processed speech. Choose a voice preset, adjust ten EQ bands or download GTCRN, DeepFilterNet 3 or DeepFilterNet 2 for local noise suppression. All three downloads are optional.
-- **Keep streaming with the window closed.** Run `AudioRelaySharp serve` on a desktop. Use the [terminal dashboard, CLI or JSON](docs/cli.md) to control the same session.
+- **Keep streaming after you quit.** In **Settings → Audio service**, turn off **Stop service when the window closes**. The window, [CLI and terminal dashboard](docs/cli.md) share a separate audio process. You can stop or restart it in Settings.
+- **Control the mic from a game.** [Record a mute or push-to-talk shortcut](docs/guide.md#mute). Wayland shows the system assignment and offers desktop-specific bindings. On Android, check background restrictions in Settings.
 - **Handle uneven networks.** Native clients support adaptive packet recovery on UDP, a separate return bitrate, manual IPv6 addresses and direct Android USB forwarding through ADB.
 - **Route several devices at once.** On Linux, get a separate virtual speaker and microphone for each peer with PipeWire or PulseAudio. On Windows and macOS, select an existing audio endpoint or virtual cable.
 - **Connect locally.** Discover nearby devices, enter an address manually or scan the desktop QR code. Review the requested directions and pair devices before sending audio.

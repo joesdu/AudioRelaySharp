@@ -27,6 +27,7 @@ public sealed class MainActivity : AwAUIActivity
     TaskCompletionSource<bool>? record;
     TaskCompletionSource<Intent?>? projectionGrant;
     WifiManager.MulticastLock? wifi;
+    StudioHost? studio;
     RenderBackend? renderer;
     const int MicRequest=221, LocalRequest=222, ScreenRequest=223;
     protected override App CreateApplication(AppHostContext context)
@@ -40,11 +41,48 @@ public sealed class MainActivity : AwAUIActivity
             // Reopening the app must never silently start a recording.
             profile.Update(c=>c with { Host=false, AutoStart=false, Web=false });
         }
-        return new StudioApp(new StudioHost(Engine)
+        studio = new StudioHost(Engine)
         {
             Prepare = Prepare, StopService = StopAudio, ApplyDarkMode = SetBarContrast,
-            FloatingMic = SetFloatingMic
-        });
+            FloatingMic = SetFloatingMic, OpenBatterySettings = OpenBatterySettings,
+            Battery = ReadBatteryPolicy()
+        };
+        return new StudioApp(studio);
+    }
+
+    BatteryPolicy ReadBatteryPolicy()
+    {
+        try
+        {
+            if (OperatingSystem.IsAndroidVersionAtLeast(28) &&
+                GetSystemService(ActivityService) is ActivityManager { IsBackgroundRestricted: true })
+                return BatteryPolicy.Restricted;
+            if (GetSystemService(PowerService) is PowerManager power && PackageName is { } package)
+                return power.IsIgnoringBatteryOptimizations(package) ? BatteryPolicy.Exempt : BatteryPolicy.Optimized;
+        }
+        catch (Java.Lang.SecurityException) { }
+        return BatteryPolicy.Unknown;
+    }
+
+    // The exemption is the user's decision. Some vendor ROMs only expose
+    // the per-app battery page or rename the standard optimization list.
+    bool OpenBatterySettings(bool list)
+    {
+        bool Open(string action, Android.Net.Uri? uri = null)
+        {
+            try
+            {
+                using var intent = new Intent(action, uri);
+                StartActivity(intent);
+                return true;
+            }
+            catch (ActivityNotFoundException) { return false; }
+            catch (Java.Lang.SecurityException) { return false; }
+        }
+
+        return (list && Open(Android.Provider.Settings.ActionIgnoreBatteryOptimizationSettings))
+            || Open(Android.Provider.Settings.ActionApplicationDetailsSettings, Android.Net.Uri.Parse("package:" + PackageName))
+            || Open(Android.Provider.Settings.ActionSettings);
     }
 
     bool SetFloatingMic(bool enable)
@@ -101,6 +139,7 @@ public sealed class MainActivity : AwAUIActivity
     {
         base.OnResume();
         Visible = true;
+        if (studio != null) studio.Battery = ReadBatteryPolicy();
         Relay.AudioService.RefreshOverlay();
         if (Engine != null) SetBarContrast(Engine.Profile.Read.Dark);
         if (ApplicationContext?.GetSystemService(WifiService) is WifiManager manager)

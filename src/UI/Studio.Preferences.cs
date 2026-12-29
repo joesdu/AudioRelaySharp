@@ -24,6 +24,7 @@ public sealed partial class Studio
     {
         popup = popup switch
         {
+            "shortcut" => shortcutParent,
             "buffer" => "modes",
             "modes" or "quality" or "uplink" => pickerParent,
             "models" or "equalizer" or "trial" => "voice",

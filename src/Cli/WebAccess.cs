@@ -17,7 +17,7 @@ namespace Relay;
 
 internal sealed class WebAccess(RelayEngine engine) : IDisposable
 {
-    // The window owns the embedded server. ConsoleLifetime would intercept SIGTERM
+    // The audio service owns the embedded server. ConsoleLifetime would intercept SIGTERM
     // for Kestrel and leave the desktop process (and its capture devices) running.
     sealed class DesktopLifetime : IHostLifetime
     {

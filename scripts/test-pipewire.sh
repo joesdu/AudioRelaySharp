@@ -47,6 +47,17 @@ kill -0 "$wp" || { cat "$XDG_RUNTIME_DIR/wire.log"; exit 1; }
 if [[ -n "${ARS_QUANTUM:-}" ]]; then
   pw-metadata -n settings 0 clock.force-quantum "$ARS_QUANTUM"
 fi
+if [[ "${1:-}" == --window || "${1:-}" == --portal ]]; then
+  # Never replay input on the user's display or attach to their existing session.
+  unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET NIRI_SOCKET SWAYSOCK HYPRLAND_INSTANCE_SIGNATURE
+  export ARS_LINUX_AUDIO=pipewire ARS_LOCAL_ONLY=1 LIBGL_ALWAYS_SOFTWARE=1
+  export XDG_CURRENT_DESKTOP=X11 XDG_SESSION_TYPE=x11 NO_AT_BRIDGE=1
+  export AWAUI_RENDERER=software AWAUI_LINUX_BACKEND=x11 AWAUI_X11_A11Y=0 AWAUI_WAYLAND_A11Y=0
+  export ARS_PROFILE="$XDG_RUNTIME_DIR/window"
+  xvfb-run -a -s "-screen 0 1600x1000x24 -nolisten tcp -noreset" \
+    python3 -u tests/Linux/window_service.py "$2" "$1"
+  exit
+fi
 if [[ "${1:-}" == --service ]]; then
   python3 tests/Linux/service.py "$2"
   exit

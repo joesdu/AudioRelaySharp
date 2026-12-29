@@ -10,14 +10,14 @@ public sealed partial class Studio
 {
     CancellationTokenSource? voiceJob;
     volatile int voiceProgress = -1;
-    VoiceTrial? trial;
+    IStudioTrial? trial;
     VoiceOptions voiceDraft;
     readonly int[] eq = new int[10];
     string voiceStep = "", trialStep = "", trialSource = "mic", trialSink = "default";
     Link? trialPeer;
     long? talkPointer;
     bool talkKey;
-    VoiceControl Voice => Engine.Voice;
+    IStudioVoice Voice => Engine.Voice;
 
     void ReleaseTalk()
     {
@@ -142,8 +142,7 @@ public sealed partial class Studio
             }),
             B("4 秒试音 · 原声对比", A.Play, OpenTrial, "main"),
             Toggle("按住说话", "松开自动闭麦，开启后默认为静音", C.PushToTalk, Voice.SetPushToTalk),
-            !OperatingSystem.IsAndroid() ? Toggle("全局麦克风快捷键", ShortcutStatus(),
-                C.MicHotkeys, on => BindShortcut(on, true)) : null,
+            !OperatingSystem.IsAndroid() ? ShortcutField() : null,
             host.FloatingMic != null ? Toggle("悬浮麦克风", "使用麦克风并切到后台时显示，可拖动", C.FloatingMic,
                 on =>
                 {
@@ -239,7 +238,7 @@ public sealed partial class Studio
         trialPeer = connected.FirstOrDefault(l => l.Connected && l.Stats.MicSink);
         trialSource = connected.FirstOrDefault(l => l.Connected && l.Stats.MicSource)?.Route?.Source ?? "mic";
         trialSink = "default";
-        trial = new(Engine);
+        trial = Engine.CreateTrial();
         popup = "trial";
     }
 

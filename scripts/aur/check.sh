@@ -30,6 +30,8 @@ for arch in x86_64 aarch64; do
         test package/usr/bin/audiorelaysharp -ef "$exe"
         test "$(od -An -tu2 -j18 -N2 "$exe" | tr -d ' ')" = "$machine"
         cmp "$original/AudioRelaySharp" "$exe"
+        test -x package/usr/bin/audiorelaysharp-cli
+        cmp "$original/audiorelaysharp-cli" package/usr/bin/audiorelaysharp-cli
         diff -qr "$original/Web" "$app/Web"
         cmp AudioRelaySharp.desktop package/usr/share/applications/AudioRelaySharp.desktop
         cmp ../recipe/LICENSE "package/usr/share/licenses/$name/LICENSE"

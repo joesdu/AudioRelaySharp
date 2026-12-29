@@ -19,12 +19,14 @@ AwAUI.UI 0.3.28 自带的组件生成器要求 Roslyn 5.12，.NET 10 SDK 使用 
 
 ## 服务、终端与降噪测试
 
-`src/Service` 是桌面共享的控制层。构建桌面项目就包含命令行和 TUI。无需另装运行时服务，详见[命令行使用说明](cli.md)。Linux 可在隔离的 PipeWire 和 D-Bus 会话中验证两个本机服务的配对、双向传音和控制。安装 `pipewire`、`pw-cli`、WirePlumber、`dbus-run-session` 和 libopus 后，在根目录运行以下命令。
+`src/Cli` 是独立音频服务、命令行和 TUI 的入口，`src/Service` 提供同用户的本地控制协议与窗口客户端。构建或发布 `src/Desktop` 时会同时生成同目录的 `audiorelaysharp-cli`。只需终端时可单独构建 `src/Cli`。详见[命令行使用说明](cli.md)。Linux 的隔离测试需要 PipeWire、`pw-cli`、WirePlumber、`dbus-run-session` 和 Python 3。窗口测试还需要 Xvfb、xauth、xdotool，Wayland 的测试要另外安装 niri、dbus-python 和 PyGObject。
 
 ```sh
 dotnet build AudioRelaySharp.slnx -c Release
 dotnet test tests/Relay.Tests -c Release -p:TestMacInterop=true
-bash scripts/test-pipewire.sh --service src/Desktop/bin/Release/net11.0/AudioRelaySharp
+bash scripts/test-pipewire.sh --service src/Desktop/bin/Release/net11.0/audiorelaysharp-cli
+bash scripts/test-pipewire.sh --window src/Desktop/bin/Release/net11.0/AudioRelaySharp
+bash scripts/test-pipewire.sh --portal src/Desktop/bin/Release/net11.0/AudioRelaySharp
 ```
 
 常规测试和发布均不下载 AI 模型。另有可选的数值对照测试，用 Python 的 ONNX Runtime 为 3 个上游模型生成固定输入和输出，然后在 C# 对比逐帧结果。下面的命令在 Linux 临时目录下载模型，校验文件并保留测试数据以便复查。请自行清理临时目录。使用绝对路径，避免把权重写入仓库。
@@ -116,7 +118,7 @@ AWAUI_RENDERER=gles ./AudioRelaySharp
 
 默认走 Vulkan，日志中的 `[AudioRelaySharp] renderer:` 记录启动时实际使用的渲染器。选中 Vulkan 时会带上设备名，初始化失败时会注明原因并尝试 OpenGL ES。设为 `AWAUI_RENDERER=gles` 可跳过 Vulkan，`--software` 或 `AWAUI_RENDERER=software` 可跳过 GPU。清除环境变量后重启即可恢复自动选择。渲染选项只影响界面，Wayland 与 X11 都可使用 PipeWire 或 PulseAudio。
 
-在 niri 会话中，原生 Wayland 窗口的最小化按钮可将应用收起到后台。再次运行同一配置目录的程序会唤回原进程的窗口。其他桌面使用窗口管理器的最小化功能。开启「关闭到托盘」后，也可以再次运行程序找回隐藏的窗口。应用只在能够监听配置目录中的 `instance.lock` 时启用后台收起。
+在 niri 会话中，原生 Wayland 窗口的最小化按钮可将应用收起到后台。再次运行同一配置目录的程序会唤回原进程的窗口。其他桌面使用窗口管理器的最小化功能。开启「关闭到托盘」后，也可以再次运行程序找回隐藏的窗口。应用只在能够监听配置目录中的 `window.lock` 时启用后台收起。
 
 可选的窗口回归测试会在独立的网络、D-Bus 和 Xvfb 会话中操作窗口。需要支持用户命名空间的 Linux、util-linux、iproute2、Python 3 和带 XCB 的 Pillow、`dbus-run-session`、`xvfb-run`、`xauth`、`xdotool` 和 `xprop`。按需安装 Xfwm4、labwc 或 niri，分别运行对应测试。Wayland 测试在虚拟显示器内启动合成器，应用直接连接其 Wayland 套接字。
 
@@ -167,7 +169,7 @@ Windows 启动时优先尝试 Vulkan，无法初始化时尝试 Direct3D 11。�
 
 应用图标由同一份 `assets/relay.svg` 派生。Windows 的 `ApplicationIcon` 使用多尺寸 `relay.ico`，AwAUI 使用嵌入的 `relay-128.png` 创建窗口大小图标。两种资源都由 `scripts/check-release.py` 核对。macOS 采用 `relay.icns`，修改后须重新打包并签名。
 
-若希望纯应用包，追加 `--no-vbcable`，此时 Setup 不显示驱动选项，用户仍可在应用内主动下载并安装。如已有完整原厂 ZIP，可指定 `--vbcable <路径>`。运行 `AudioRelaySharp.exe --check-vb-cable` 可校验并试解压随附包，不会提权或安装。更换原厂包时应同步核对 `scripts/release.py`、`scripts/windows.iss` 和 `src/Desktop/Windows/CablePackage.cs` 中的文件名、哈希和安装参数。Windows 版的可选 WebRTC 库需要匹配的 Microsoft Visual C++ 运行库，加载失败将协商 WebSocket。
+若希望纯应用包，追加 `--no-vbcable`，此时 Setup 不显示驱动选项，用户仍可在应用内主动下载并安装。如已有完整原厂 ZIP，可指定 `--vbcable <路径>`。运行 `AudioRelaySharp.exe --check-vb-cable` 可校验并试解压随附包，不会提权或安装。更换原厂包时应同步核对 `scripts/release.py`、`scripts/windows.iss` 和 `src/Cli/Windows/CablePackage.cs` 中的文件名、哈希和安装参数。Windows 版的可选 WebRTC 库需要匹配的 Microsoft Visual C++ 运行库，加载失败将协商 WebSocket。
 
 ### 在 Linux 上交叉发布 Windows 和 Mac
 

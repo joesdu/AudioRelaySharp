@@ -11,6 +11,7 @@ dpkg-deb -x "${deb[0]}" "$d/deb"
 desktop-file-validate "$d/deb/usr/share/applications/AudioRelaySharp.desktop"
 info=$("$d/deb/usr/bin/audiorelaysharp" --version)
 echo "$info"
+[[ "$("$d/deb/usr/bin/audiorelaysharp-cli" --version)" == "$info" ]]
 if [[ ${deb[0]} == *-compatible.deb ]]; then
   [[ "$info" == *'Compatible'*'NativeAOT 10.'* ]]
 else

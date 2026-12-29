@@ -178,6 +178,8 @@ def check_linux_installer(path, arch, edition):
         folder = base / "usr/lib/audiorelaysharp"
         require(entry.resolve() == folder / "AudioRelaySharp" and entry.stat().st_mode & 0o111,
                 "Invalid Linux launcher")
+        cli = base / "usr/bin/audiorelaysharp-cli"
+        require(cli.resolve() == folder / cli.name and cli.stat().st_mode & 0o111, "Invalid CLI launcher")
         desktop = base / "usr/share/applications/AudioRelaySharp.desktop"
         require(desktop.read_bytes() == (ROOT / "scripts/AudioRelaySharp.desktop").read_bytes(), "Invalid launcher")
         if path.suffix == ".AppImage":
@@ -195,7 +197,7 @@ def check_linux_installer(path, arch, edition):
             require(digest(icons / "128x128/apps/AudioRelaySharp.png") == expected["assets/relay-128.png"],
                     "Arch PNG icon mismatch")
             for name in list(expected):
-                if name != "AudioRelaySharp" and not name.startswith("Web/"):
+                if name not in ("AudioRelaySharp", "audiorelaysharp-cli") and not name.startswith("Web/"):
                     require((docs / name).is_file() and digest(docs / name) == expected.pop(name),
                             f"Arch package mismatch for {name}")
         require(actual == expected, "Linux installer contents differ from the portable archive")
@@ -229,13 +231,13 @@ def verify(path, complete=False):
             require(all(i.isfile() or i.isdir() for i in items), "Unexpected link or special file")
             check_files([i.name for i in items])
             data = {i.name: archive.extractfile(i).read() for i in items if i.isfile()}
-            exe = prefix + "AudioRelaySharp"
-            require(archive.getmember(exe).mode & 0o111, "ELF is not executable")
-            check_elf(data[exe], arch)
-            original = upx_pack.inspect_image(data[exe])
-            check_elf(original, arch)
-            check_desktop_runtime(original, compatible)
-            check_glibc(original)
+            for exe in (prefix + "audiorelaysharp-cli", prefix + "AudioRelaySharp"):
+                require(archive.getmember(exe).mode & 0o111, "ELF is not executable")
+                check_elf(data[exe], arch)
+                original = upx_pack.inspect_image(data[exe])
+                check_elf(original, arch)
+                check_desktop_runtime(original, compatible)
+                check_glibc(original)
             require((ROOT / "assets/relay-128.png").read_bytes() in original,
                     "Missing or outdated Linux window icon")
     else:
@@ -244,8 +246,9 @@ def verify(path, complete=False):
             data = {n: archive.read(n) for n in archive.namelist() if not n.endswith("/")}
             if path.name.endswith("-osx-universal.zip"):
                 contents = prefix + macos.BUNDLE + "/Contents/"
-                exe = archive.getinfo(contents + "MacOS/" + macos.EXECUTABLE)
-                require((exe.external_attr >> 16) & 0o111, "Missing macOS executable bit")
+                for program in (macos.EXECUTABLE, macos.CLI):
+                    exe = archive.getinfo(contents + "MacOS/" + program)
+                    require((exe.external_attr >> 16) & 0o111, "Missing macOS executable bit")
                 macos.verify({k.removeprefix(contents): v for k, v in data.items() if k.startswith(contents)},
                              VERSION, MAC_MINIMUM)
                 for name in ("LICENSE", "THIRD_PARTY.md", "licenses/AudioRelaySharp-legacy-MIT.txt",
@@ -271,20 +274,24 @@ def verify(path, complete=False):
                 require(data[prefix + f.relative_to(ROOT).as_posix()] == f.read_bytes(), f"Outdated source {f}")
             return None
         if path.name.startswith(NAME + "-win-"):
-            require(b'"%~dp0AudioRelaySharp.exe" %*' in data.get(prefix + "ars.cmd", b""),
+            require(b'"%~dp0audiorelaysharp-cli.exe" %*' in data.get(prefix + "ars.cmd", b""),
                     "Missing terminal launcher")
-            for name in ("AudioRelaySharp.exe", "datachannel.dll"):
-                check_pe(data[prefix+name], 0xaa64 if arch == "arm64" else 0x8664)
-            packed = data[prefix + "AudioRelaySharp.exe"]
-            original = upx_pack.inspect_image(packed)
-            native_opus.check_image(original)
-            check_pe(original, 0xaa64 if arch == "arm64" else 0x8664)
-            check_desktop_runtime(original, compatible)
+            machine = 0xaa64 if arch == "arm64" else 0x8664
+            check_pe(data[prefix+"datachannel.dll"], machine)
+            for name in ("AudioRelaySharp.exe", "audiorelaysharp-cli.exe"):
+                packed = data[prefix + name]
+                check_pe(packed, machine)
+                original = upx_pack.inspect_image(packed)
+                check_pe(original, machine)
+                check_desktop_runtime(original, compatible)
+                if name == "AudioRelaySharp.exe":
+                    check_windows_icons(original, packed)
+                else:
+                    native_opus.check_image(original)
+                if arch == "x64" and (complete or path.with_name(path.stem + "-setup.exe").exists()):
+                    check_win7(original)
             require(hashlib.sha256(data[prefix+"datachannel.dll"]).hexdigest() == installers.RTC_DLL[arch],
                     "Incorrect WebRTC library")
-            check_windows_icons(original, packed)
-            if arch == "x64" and (complete or path.with_name(path.stem + "-setup.exe").exists()):
-                check_win7(original)
             if complete:
                 require(prefix + CABLE in data, "Missing original VB-CABLE package")
             if prefix + CABLE in data:

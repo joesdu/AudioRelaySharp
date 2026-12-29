@@ -7,15 +7,20 @@
     <ProjectReference Include="../../src/Service/Relay.Service.csproj" />
     <ProjectReference Include="../../src/Core/Relay.Core.csproj"/>
     <Compile Include="../../src/Android/PlaybackClock.cs" Link="PlaybackClock.cs"/>
+    <Compile Include="../../src/UI/MicGesture.cs" Link="MicGesture.cs"/>
+    <Compile Include="../../src/Desktop/Linux/WaylandKeys.cs" Link="Linux/WaylandKeys.cs"/>
+    <Compile Include="../../src/Desktop/Linux/ShortcutPortal.cs" Link="Linux/ShortcutPortal.cs"/>
+    <PackageReference Include="AwAUI.Platform" Version="$(AwVersion)"/>
+    <PackageReference Include="Tmds.DBus.Protocol" Version="0.95.2"/>
     <Compile Include="../../src/UI/StudioTheme.cs" Link="StudioTheme.cs"/>
     <Compile Include="../../src/Native/VulkanFirstRenderer.cs" Link="VulkanFirstRenderer.cs"/>
-    <Compile Include="../../src/Desktop/Windows/*.cs" Link="Windows/%(Filename)%(Extension)"/>
+    <Compile Include="../../src/Cli/Windows/*.cs" Link="Windows/%(Filename)%(Extension)"/>
     <FrameworkReference Include="Microsoft.AspNetCore.App"/>
-    <Compile Include="../../src/Desktop/WebAccess.cs" Link="WebAccess.cs"/>
-    <Compile Include="../../src/Desktop/BrowserRtc.cs" Link="BrowserRtc.cs"/>
-    <Compile Include="../../src/Desktop/Wasapi.cs" Link="Wasapi.cs"/>
-    <Compile Include="../../src/Desktop/DevicePcm.cs" Link="DevicePcm.cs"/>
-    <Compile Include="../../src/Desktop/Mac/*.cs" Link="Mac/%(Filename)%(Extension)"/>
+    <Compile Include="../../src/Cli/WebAccess.cs" Link="WebAccess.cs"/>
+    <Compile Include="../../src/Cli/BrowserRtc.cs" Link="BrowserRtc.cs"/>
+    <Compile Include="../../src/Cli/Wasapi.cs" Link="Wasapi.cs"/>
+    <Compile Include="../../src/Cli/DevicePcm.cs" Link="DevicePcm.cs"/>
+    <Compile Include="../../src/Cli/Mac/*.cs" Link="Mac/%(Filename)%(Extension)"/>
     <PackageReference Include="AwAUI.Rhi.Vulkan" Version="$(AwVersion)"/>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.13.0"/>
     <PackageReference Include="MSTest.TestFramework" Version="4.4.0"/>

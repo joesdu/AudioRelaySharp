@@ -1,36 +1,68 @@
+using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using AwAUI.Platform;
 using AwAUI.UI;
 
 namespace Relay;
 
-// A service started without a display waits without creating a window or
-// renderer. A later launch on the same desktop attaches the full Studio to
-// that instance. The platform event loop must run on the original main thread.
+// A stopped service must not prevent a second launch from restoring the
+// settings window. The window and service have independent ownership locks.
 internal sealed class DesktopLifetime : IDisposable
 {
     readonly CancellationTokenSource stop = new();
-    readonly TaskCompletionSource<bool> open = new(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly PosixSignalRegistration? terminate;
+    readonly Task activation;
     Action? show, close;
-    readonly bool console;
+    int requested;
     public bool Exiting => stop.IsCancellationRequested;
-    public bool Background { get; }
-    public CancellationToken Token => stop.Token;
 
-    public DesktopLifetime(bool serve, bool tui)
+    public DesktopLifetime(string home)
     {
-        Background = serve;
-        console = serve || tui;
-        if (console) Console.CancelKeyPress += Interrupt;
         if (!OperatingSystem.IsWindows())
             terminate = PosixSignalRegistration.Create(PosixSignal.SIGTERM, context => { context.Cancel = true; Quit(); });
+        var pipe = new NamedPipeServerStream(LocalControl.WindowEndpoint(home), PipeDirection.In, 1,
+            PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        activation = Listen(pipe, stop.Token);
     }
 
-    void Interrupt(object? sender, ConsoleCancelEventArgs e)
+    async Task Listen(NamedPipeServerStream pipe, CancellationToken token)
     {
-        e.Cancel = true;
-        Quit();
+        using (pipe)
+        {
+            while (!token.IsCancellationRequested)
+            {
+                try
+                {
+                    await pipe.WaitForConnectionAsync(token).ConfigureAwait(false);
+                    pipe.Disconnect();
+                    Volatile.Write(ref requested, 1);
+                    ShowPending();
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+                catch (IOException) { }
+            }
+        }
+    }
+
+    public static int Activate(string home)
+    {
+        try
+        {
+            using var pipe = new NamedPipeClientStream(".", LocalControl.WindowEndpoint(home), PipeDirection.Out,
+                PipeOptions.CurrentUserOnly);
+            pipe.Connect(2000);
+            return 0;
+        }
+        catch (Exception ex) when (ex is IOException or TimeoutException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine("This profile is already open. Check the system tray.");
+            return 1;
+        }
+    }
+
+    void ShowPending()
+    {
+        if (Volatile.Read(ref show) is { } activate && Interlocked.Exchange(ref requested, 0) != 0) activate();
     }
 
     public void Mount(Window window)
@@ -40,53 +72,20 @@ internal sealed class DesktopLifetime : IDisposable
         Volatile.Write(ref show, () => dispatcher.Post(window.BringToFront));
         Volatile.Write(ref close, () => dispatcher.Post(window.Close));
         if (Exiting) close?.Invoke();
-    }
-
-    public void Show()
-    {
-#if LINUX_DESKTOP
-        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DISPLAY")) &&
-            string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")) &&
-            string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("WAYLAND_SOCKET")))
-            throw new InvalidOperationException("This service has no display. Use tui or restart it in a graphical session.");
-#endif
-        open.TrySetResult(true);
-        Volatile.Read(ref show)?.Invoke();
+        else ShowPending();
     }
 
     public void Quit()
     {
         stop.Cancel();
-        open.TrySetResult(false);
         Volatile.Read(ref close)?.Invoke();
-    }
-
-    public bool WaitForGui(string home, AudioService service, out int code)
-    {
-        code = 0;
-        if (Background)
-        {
-            Console.WriteLine($"AudioRelaySharp {ReleaseUpdates.Installed} ready • {home}");
-            Console.WriteLine("Use status, gui, tui or shutdown from another terminal.");
-            if (service.Engine.Status.Length > 0) Console.Error.WriteLine(Terminal.Plain(service.Engine.Status));
-        }
-        else
-        {
-            var terminal = Task.Run(() => Terminal.RunAsync(home, stop.Token, service));
-            if (Task.WhenAny(open.Task, terminal).GetAwaiter().GetResult() == terminal)
-            {
-                code = terminal.GetAwaiter().GetResult();
-                return false;
-            }
-        }
-        return open.Task.GetAwaiter().GetResult() && !Exiting;
     }
 
     public void Dispose()
     {
-        if (console) Console.CancelKeyPress -= Interrupt;
         terminate?.Dispose();
         stop.Cancel();
+        activation.GetAwaiter().GetResult();
         stop.Dispose();
     }
 }
