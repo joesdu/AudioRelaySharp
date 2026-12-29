@@ -18,7 +18,7 @@ public sealed class StudioClient(string home, Action start) : IStudioSession, IS
     Task<StudioReply>? poll;
     object? press;
     int edits, editVersion, pollVersion, refresh;
-    long nextPoll, trialSerial;
+    long lastPoll, trialSerial;
     volatile string? problem;
     bool disposed;
 
@@ -134,7 +134,7 @@ public sealed class StudioClient(string home, Action start) : IStudioSession, IS
         lock (pressLock) press = null;
         latest = null;
         poll = null;
-        nextPoll = 0;
+        lastPoll = 0;
         foreach (var link in Links) link.Connected = false;
         Links = [];
         Requests = [];
@@ -158,10 +158,16 @@ public sealed class StudioClient(string home, Action start) : IStudioSession, IS
         }
         if (poll != null) return false;
         long now = Environment.TickCount64;
-        if (Interlocked.Exchange(ref refresh, 0) == 0 && now < nextPoll) return false;
-        nextPoll = now + (!visible ? 900 : Links.Length == 0 ? 400 : 90);
+        bool force = Interlocked.Exchange(ref refresh, 0) != 0;
+        // A reply can move us straight from idle to pairing. Use the new
+        // state immediately so a resolved prompt stops blocking shortcuts.
+        int interval = !visible ? 900 : Links.Length == 0 && Requests.Length == 0 ? 400 : 90;
+        if (!force && lastPoll != 0 && now - lastPoll < interval) return false;
+        lastPoll = now;
         pollVersion = Volatile.Read(ref editVersion);
-        poll = connection.Send(new(StudioOp.Poll));
+        // A pending local edit needs a full response, even when the service
+        // rejected it and the authoritative settings never changed.
+        poll = connection.Send(new(StudioOp.Poll, Flag: !force && ReferenceEquals(config, confirmed)));
         return false;
     }
 
@@ -276,7 +282,11 @@ public sealed class StudioClient(string home, Action start) : IStudioSession, IS
     {
         var connection = Connection;
         await Send(new(StudioOp.Host, Flag: enable));
-        if (pipe == connection && latest != null) latest = latest with { Hosting = enable };
+        if (pipe == connection && latest != null)
+        {
+            latest = latest with { Hosting = enable };
+            Volatile.Write(ref refresh, 1);
+        }
     }
     public Task WebAsync(bool enable) => Send(new(StudioOp.Web, Flag: enable));
     public void Connect(Target target, Route? desired) => Post(new(StudioOp.Connect, Target: target, Route: desired));

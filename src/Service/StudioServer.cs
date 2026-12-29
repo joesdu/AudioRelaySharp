@@ -82,6 +82,7 @@ public sealed class StudioServer : IDisposable
             SingleReader = true
         });
         Config? sent;
+        StudioFrame? idle;
         VoiceTrial? trial;
         long trialId;
         public bool StopRequested { get; private set; }
@@ -137,7 +138,7 @@ public sealed class StudioServer : IDisposable
                             if (!work.Writer.TryWrite(msg)) throw new IOException("Too many controls.");
                             continue;
                         case StudioOp.Poll:
-                            if (!output.Writer.TryWrite(new(msg.Id, Frame: Snapshot()))) throw new IOException("Stalled window.");
+                            if (!output.Writer.TryWrite(new(msg.Id, Frame: Snapshot(msg.Flag)))) throw new IOException("Stalled window.");
                             continue;
                         default:
                             if (!work.Writer.TryWrite(msg)) throw new IOException("Too many controls.");
@@ -171,16 +172,28 @@ public sealed class StudioServer : IDisposable
             }
         }
 
-        StudioFrame Snapshot()
+        StudioFrame? Snapshot(bool allowUnchanged = false)
         {
             var config = engine.Profile.Read;
             var settings = sent == config ? null : config with { Trusted = [] };
             sent = config;
-            return new(Environment.ProcessId, owner.managed, engine.Profile.Id, settings, config.Trusted.Length,
+            var links = engine.Links;
+            var requests = engine.Requests;
+            var nearby = engine.Radar?.Devices ?? [];
+            if (idle != null && nearby.AsSpan().SequenceEqual(idle.Nearby)) nearby = idle.Nearby;
+            var frame = new StudioFrame(Environment.ProcessId, owner.managed, engine.Profile.Id, settings, config.Trusted.Length,
                 engine.Hosting, engine.Paused, engine.Voice.Muted, engine.Voice.MicrophoneInUse, engine.Voice.Options,
-                engine.Voice.Warning, engine.Status, Array.ConvertAll(engine.Links, PeerFrame.Capture),
-                Array.ConvertAll(engine.Requests, static r => new TicketFrame(r.Ticket, r.Code, r.Name, r.Address, r.Description)),
-                engine.Radar?.Devices ?? [], owner.cable?.Bundled == true);
+                engine.Voice.Warning, engine.Status, links.Length == 0 ? [] : Array.ConvertAll(links, PeerFrame.Capture),
+                requests.Length == 0 ? [] : Array.ConvertAll(requests,
+                    static r => new TicketFrame(r.Ticket, r.Code, r.Name, r.Address, r.Description)),
+                nearby, owner.cable?.Bundled == true);
+            // Keep the heartbeat and request ID, but skip the repeated JSON
+            // payload. Older windows never opt in. Never cache live meters or
+            // approval requests, including the transition back to idle.
+            if (allowUnchanged && frame == idle) return null;
+            idle = frame.Peers.Length != 0 || frame.Tickets.Length != 0 ? null :
+                settings == null ? frame : frame with { Settings = null };
+            return frame;
         }
 
         async Task Execute(CancellationToken stop)

@@ -84,6 +84,8 @@
 
 ### Linux 安装示例
 
+Linux 首次启动时依次读取 `LC_ALL`、`LC_MESSAGES`、`LANG` 中第一个非空值。中文环境默认显示简体中文，其他环境默认显示英文。可在「Settings → 简体中文」或「设置 → English」中切换，升级保留已选语言。
+
 x64 和 ARM64 发布包的最低目标都是 **glibc 2.27**，对应 **Ubuntu 18.04**。这里列的是本项目实测的兼容范围。旧系统已超出 [.NET 11 官方支持范围](https://github.com/dotnet/core/blob/main/release-notes/11.0/supported-os.md)，日常使用建议选择仍有安全维护的系统。
 
 - 新版桌面推荐 PipeWire 0.3.50 及以上版本、WirePlumber 等会话管理器和包含 `pw-dump` 的工具包。

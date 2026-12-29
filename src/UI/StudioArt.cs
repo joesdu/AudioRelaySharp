@@ -6,8 +6,10 @@ namespace Relay;
 
 public static class StudioArt
 {
-    static readonly Stroke hair = new(1.2f);
-    static readonly Stroke line = new(2.2f, StrokeCap.Round);
+    // Round caps and joins let AwAUI stroke the live curves directly on the
+    // GPU instead of rebuilding and rasterizing a path per layer per frame.
+    static readonly Stroke hair = new(1.2f, StrokeCap.Round, StrokeJoin.Round);
+    static readonly Stroke line = new(2.2f, StrokeCap.Round, StrokeJoin.Round);
     static readonly Stroke bar = new(3.4f, StrokeCap.Round);
 
     static Color Ink(StudioTheme.Rgb rgb, float alpha = 1) =>

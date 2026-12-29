@@ -83,8 +83,8 @@ public sealed partial class RelayEngine : IDisposable, IStudioSession
     public bool LocalOnly => IPAddress.IsLoopback(listenAddress);
     public bool Hosting => Volatile.Read(ref listener) != null;
     public Func<Request, Task<bool>>? Approval { get; init; }
-    public Link[] Links => links.Values.OrderBy(x => x.Key).ToArray();
-    public Request[] Requests => requests.Keys.ToArray();
+    public Link[] Links => links.IsEmpty ? [] : links.Values.OrderBy(x => x.Key).ToArray();
+    public Request[] Requests => requests.IsEmpty ? [] : requests.Keys.ToArray();
     public event Action<string>? Message;
     public volatile string Status = "";
     public void Report(string text) { Status = text; Message?.Invoke(text); }

@@ -7,6 +7,43 @@ namespace RelayTests;
 public class PreferenceTests
 {
     [TestMethod]
+    [DataRow(null, null, null, true)]
+    [DataRow("", "", "zh_CN.UTF-8", false)]
+    [DataRow(null, null, "zh", false)]
+    [DataRow(null, null, "ZH-Hant-TW", false)]
+    [DataRow(null, null, "zh.UTF-8", false)]
+    [DataRow(null, null, "zh@variant", false)]
+    [DataRow(null, null, "zhx", true)]
+    [DataRow(null, "zh_TW.UTF-8", "fr_FR.UTF-8", false)]
+    [DataRow("", "de_DE.UTF-8", "zh_CN.UTF-8", true)]
+    [DataRow("C.UTF-8", "zh_CN", "zh_CN", true)]
+    [DataRow("zh_HK", "C", "en_US", false)]
+    [DataRow("POSIX", null, null, true)]
+    public void LinuxFirstRunUsesTheMessageLocale(string? all, string? messages, string? lang, bool english)
+    {
+        Assert.AreEqual(english, Profile.LinuxEnglish(all, messages, lang));
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void ExistingProfilesKeepTheirLanguage(bool english)
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            var file = Path.Combine(dir.FullName, "settings.json");
+            string saved = english ? """{"English":true}""" : """{"English":false}""";
+            File.WriteAllText(file, saved);
+            var profile = new Profile(dir.FullName);
+            using var certificate = profile.Certificate;
+            Assert.AreEqual(english, profile.Read.English);
+            Assert.AreEqual(saved, File.ReadAllText(file));
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [TestMethod]
     public void NewProfilesDefaultTo128AndLowBufferInBothDirections()
     {
         var cfg = new Config();

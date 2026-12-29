@@ -13,8 +13,30 @@ root = Path(os.environ["XDG_RUNTIME_DIR"])
 children = []
 
 
-def start(name):
-    env = dict(os.environ, ARS_PROFILE=str(root / name), ARS_LOCAL_ONLY="1", ARS_LINUX_AUDIO="pipewire")
+def check_device_listing():
+    # Feed the actual NativeAOT CLI a graph larger than the JSON read buffer.
+    # Most objects are unrelated to the small list shown to the user.
+    graph = root / "graph.json"
+    graph.write_text(json.dumps([
+        {"info": {"params": {"ignored": "x" * 100000}}},
+        {"info": None},
+        {"info": {"props": {"media.class": "Video/Source", "node.name": "camera"}}},
+        {"info": {"props": {"media.class": "Audio/Sink", "node.name": "ars.hidden"}}},
+        {"info": {"props": {"media.class": "Audio/Source", "node.name": "input", "node.description": "麦克风"}}},
+        {"info": {"props": {"media.class": "Audio/Sink", "node.name": "headset"}}}
+    ]))
+    probe = root / "pw-dump"
+    probe.write_text('#!/bin/sh\nexec cat "$XDG_RUNTIME_DIR/graph.json"\n')
+    probe.chmod(0o700)
+    env = dict(os.environ, ARS_LINUX_AUDIO="pipewire", PATH=str(root) + os.pathsep + os.environ["PATH"])
+    listing = sp.check_output([binary, "--devices"], env=env, timeout=6, encoding="utf-8")
+    assert "in:input" in listing and "麦克风" in listing
+    assert "out:headset" in listing and "loop:headset" in listing
+    assert "ars.hidden" not in listing and "camera" not in listing
+
+
+def start(name, **locale):
+    env = dict(os.environ, ARS_PROFILE=str(root / name), ARS_LOCAL_ONLY="1", ARS_LINUX_AUDIO="pipewire", **locale)
     for display in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"):
         env.pop(display, None)
     proc = sp.Popen([binary, "serve"], env=env, stdin=sp.DEVNULL)
@@ -42,8 +64,11 @@ def poll(run, ready):
 
 
 try:
-    a, host = start("Studio")
-    b, client = start("Phone")
+    check_device_listing()
+    a, host = start("Studio", LC_ALL="C", LANG="zh_CN.UTF-8")
+    b, client = start("Phone", LC_ALL="", LC_MESSAGES="zh_TW.UTF-8", LANG="en_US.UTF-8")
+    assert json.loads((root / "Studio" / "settings.json").read_text())["English"] is True
+    assert json.loads((root / "Phone" / "settings.json").read_text())["English"] is False
     assert "no display" in a("gui", ok=False)["text"]
     b("set", "ptt", "on")
     b("mic", "on", ok=False)

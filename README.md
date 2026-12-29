@@ -94,6 +94,8 @@ The EXE and installer are unsigned. Verify the release checksums before running 
 
 ### Linux
 
+On first launch, Linux opens in Simplified Chinese for Chinese locales and English otherwise. The first non-empty value of `LC_ALL`, `LC_MESSAGES` and `LANG` selects the language. Choose **Settings → 简体中文** or **设置 → English** to switch. Upgrades keep your selection.
+
 Both **x64 and ARM64** target **glibc 2.27** (Ubuntu 18.04). Use a supported, patched system for everyday use. These are project compatibility targets, outside the [official .NET 11 support matrix](https://github.com/dotnet/core/blob/main/release-notes/11.0/supported-os.md) on legacy systems.
 
 - On recent desktops use PipeWire 0.3.50 or newer, a session manager such as WirePlumber and `pw-dump`.

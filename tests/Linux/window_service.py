@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess as sp
 import sys
 import time
@@ -61,9 +62,9 @@ def gone(pid):
         return True
 
 
-def launch():
+def launch(env=None):
     global app, window
-    app = sp.Popen([gui, "--software"])
+    app = sp.Popen([gui, "--software"], env=env)
     if wayland:
         wait(lambda: portal.bound, "portal bind")
     else:
@@ -115,7 +116,18 @@ def config(name, value):
 
 
 def x11():
-    pid = launch()
+    # Record actual picker scans without replacing the private PipeWire graph.
+    probe = root / "pw-dump"
+    scanned = root / "device-scan"
+    probe.write_text('#!/bin/sh\n: > "$XDG_RUNTIME_DIR/device-scan"\nexec "$ARS_TEST_PW_DUMP" "$@"\n')
+    probe.chmod(0o700)
+    env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"],
+               ARS_TEST_PW_DUMP=shutil.which("pw-dump") or "false")
+    pid = launch(env)
+    assert not scanned.exists(), "idle dashboard enumerated audio devices"
+    click(526, 34)
+    wait(scanned.exists, "audio routing device scan")
+    print("Dashboard deferred PipeWire enumeration until opening Audio routing")
     click(620, 34)
     click(1018, 289)
     config("StopServiceOnClose", False)

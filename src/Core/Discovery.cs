@@ -19,7 +19,7 @@ public sealed class Discovery : IDisposable
     readonly Func<bool> hosting;
     readonly Action<string> warn;
     readonly SemaphoreSlim kick = new(0, 1);
-    public Nearby[] Devices => peers.Values.OrderBy(p => p.Device.Name).ToArray();
+    public Nearby[] Devices => peers.IsEmpty ? [] : peers.Values.OrderBy(p => p.Device.Name).ToArray();
 
     public Discovery(Profile profile, Func<bool> hosting, Action<string> warn, IPEndPoint? endpoint = null)
     {

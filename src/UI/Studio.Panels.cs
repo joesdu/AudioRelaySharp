@@ -86,7 +86,8 @@ public sealed partial class Studio
                 StudioArt.DrawMeter(context, m.HasAudio ? (send ? m.Input : m.Output) : 0, motion.Theme, motion.Dark)));
     }
     string DeviceName(string id, bool input) => id == "off" ? "关闭" :
-        devices.FirstOrDefault(x => x.Id == id && x.Capture == input)?.Name ?? "设备不可用";
+        devices.FirstOrDefault(x => x.Id == id && x.Capture == input)?.Name ??
+            (loading ? "正在读取设备…" : "设备不可用");
     Node DeviceField(string label, bool input, string id, Action<string> change, string? reason = null)
     {
         Device[] all = [new("off","关闭",input), ..devices.Where(x => x.Capture == input)];

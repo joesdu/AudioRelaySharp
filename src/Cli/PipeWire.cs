@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Relay;
 
@@ -12,6 +13,18 @@ internal static class AudioNode
         return $"ars.{(device ? "device" : "stream")}.{(capture ? "tx" : "rx")}.{suffix}";
     }
 }
+
+// Read just the node labels. The rest of a pw-dump graph can span megabytes.
+internal sealed record PipeWireEntry([property: JsonPropertyName("info")] PipeWireInfo? Info);
+internal sealed record PipeWireInfo([property: JsonPropertyName("props")] PipeWireProps? Props);
+internal sealed record PipeWireProps(
+    [property: JsonPropertyName("media.class")] JsonElement Kind,
+    [property: JsonPropertyName("node.name")] JsonElement Name,
+    [property: JsonPropertyName("node.description")] JsonElement Description);
+
+[JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata)]
+[JsonSerializable(typeof(PipeWireEntry[]))]
+internal partial class PipeWireJson : JsonSerializerContext;
 
 public sealed class PipeWireBackend : IAudioBackend
 {
@@ -29,23 +42,27 @@ public sealed class PipeWireBackend : IAudioBackend
         try
         {
             using var process = Process.Start(new ProcessStartInfo("pw-dump", "-N") { RedirectStandardOutput = true, UseShellExecute = false })!;
-            var data = process.StandardOutput.ReadToEndAsync();
+            // Drain stdout while the child runs without buffering its entire graph.
+            using var output = process.StandardOutput;
+            var data = JsonSerializer.DeserializeAsync(output.BaseStream, PipeWireJson.Default.PipeWireEntryArray).AsTask();
             if (!process.WaitForExit(2500)) { process.Kill(); return devices; }
-            if (process.ExitCode != 0) return devices;
-            using var json = JsonDocument.Parse(data.GetAwaiter().GetResult());
-            foreach (var item in json.RootElement.EnumerateArray())
+            if (process.ExitCode != 0 || data.GetAwaiter().GetResult() is not { } entries) return devices;
+            foreach (var item in entries)
             {
-                if (!item.TryGetProperty("info", out var info) || info.ValueKind != JsonValueKind.Object ||
-                    !info.TryGetProperty("props", out var props) || !props.TryGetProperty("media.class", out var kind) ||
-                    !props.TryGetProperty("node.name", out var name) || name.GetString() is not string id ||
-                    id.StartsWith("ars.")) continue;
-                string label = props.TryGetProperty("node.description", out var text) ? text.ToString() : id;
-                if (kind.ToString() == "Audio/Sink")
+                if (item?.Info?.Props is not { } props || props.Kind.ValueKind != JsonValueKind.String ||
+                    props.Name.ValueKind != JsonValueKind.String) continue;
+                bool sink = props.Kind.ValueEquals("Audio/Sink"u8);
+                if (!sink && !props.Kind.ValueEquals("Audio/Source"u8)) continue;
+                string id = props.Name.GetString()!;
+                if (id.StartsWith("ars.", StringComparison.Ordinal)) continue;
+                string label = props.Description.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
+                    ? id : props.Description.ToString();
+                if (sink)
                 {
                     devices.Add(new("out:" + id, label, false));
                     devices.Add(new("loop:" + id, "监听 · " + label, true));
                 }
-                if (kind.ToString() == "Audio/Source") devices.Add(new("in:" + id, label, true));
+                else devices.Add(new("in:" + id, label, true));
             }
         }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or JsonException or InvalidOperationException or IOException) { }

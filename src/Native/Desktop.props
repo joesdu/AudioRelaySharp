@@ -12,6 +12,19 @@
     <UseAotAnywhere Condition="('$(Win32Desktop)' == 'true' and !$([MSBuild]::IsOSPlatform('Windows'))) or ('$(MacDesktop)' == 'true' and !$([MSBuild]::IsOSPlatform('OSX')))">true</UseAotAnywhere>
     <UseAotAnywhere Condition="'$(RuntimeIdentifier)' == 'linux-x64' or '$(RuntimeIdentifier)' == 'linux-arm64'">true</UseAotAnywhere>
   </PropertyGroup>
+  <!-- Both Linux processes use explicit UI translations and invariant wire
+       formats. Avoid loading a separate ICU stack for each process. -->
+  <PropertyGroup Condition="'$(Win32Desktop)' != 'true' and '$(MacDesktop)' != 'true'">
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <PredefinedCulturesOnly>false</PredefinedCulturesOnly>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(MacDesktop)' != 'true'">
+    <!-- NativeAOT reads hexadecimal GC configuration at startup. Limit the
+         gen-0 allocation budget, never the heap or the size of a voice model.
+         Allow more headroom between collections on the audio side. -->
+    <IlcArg Include="--runtimeopt:GCGen0MaxBudget=200000" Condition="'$(MSBuildProjectName)' == 'AudioRelaySharp'" />
+    <IlcArg Include="--runtimeopt:GCGen0MaxBudget=400000" Condition="'$(MSBuildProjectName)' == 'audiorelaysharp-cli'" />
+  </ItemGroup>
   <PropertyGroup Condition="'$(ArsCompatible)' == 'true'">
     <!-- These are the baseline names accepted by the .NET 10 native compiler. -->
     <IlcInstructionSet Condition="$(RuntimeIdentifier.EndsWith('-x64'))">x86-64</IlcInstructionSet>

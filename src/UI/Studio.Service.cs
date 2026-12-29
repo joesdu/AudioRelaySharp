@@ -73,12 +73,13 @@ public sealed partial class Studio
         editing = null;
         scenePeer = null;
         devices = [];
+        devicesRequested = refreshAgain = false;
         if (host.Service?.Running == true)
         {
             draftName = C.Name;
             SetTheme();
             if (C.MicHotkeys) BindShortcut(true, false);
-            RefreshDevices();
+            RefreshOverview();
         }
         Invalidate();
     }

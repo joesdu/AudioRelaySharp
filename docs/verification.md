@@ -1,5 +1,24 @@
 # AudioRelaySharp verification · 验证记录
 
+<a id="release-062"></a>
+
+## 0.6.2 Desktop memory and Linux language · 桌面内存与 Linux 界面语言
+
+We compared the 0.6.1 release with a local build of the memory changes before adding first-launch language selection. Both used .NET 11 NativeAOT and the release UPX settings. The Linux x64 run used Wayland, Vulkan, an 1100 × 744 window and isolated PipeWire devices. The table gives end-of-phase readings in MiB. RSS counts shared pages in each process. PSS apportions those pages among their users.
+
+| Linux x64 | Window RSS · 窗口 | Service RSS · 服务 | Combined PSS · 合计 |
+| --- | ---: | ---: | ---: |
+| Dashboard after 45 s · 首页空闲 | 199.7 → 168.9 | 68.9 → 30.6 | 117.4 → 82.1 |
+| Duplex after 85 s · 双向传输 | 203.0 → 171.0 | 89.5 → 42.4 | 137.6 → 92.0 |
+| 20 s after disconnect · 断开后 | 203.5 → 171.3 | 85.5 → 39.7 | 137.5 → 90.8 |
+| Standalone CLI after 24 s · 单独运行服务 | — | 47.6 → 29.2 | 28.1 → 21.4 |
+
+A separate 310-second UDP loopback run used Opus at 128 and 32 kbps. Both endpoints sent and received over 62,000 packets each with zero missing or late packets. On a Windows 7 SP1 x64 VM with software rendering, the combined working set after 45 seconds fell from 95.3 to 83.9 MiB. The standalone Windows CLI stayed close to 24 MiB. Driver, desktop and audio device choices affect these numbers. These tests used virtual audio without optional AI models.
+
+The [profile tests](../tests/Relay.Tests/PreferenceTests.cs) cover Linux locale precedence and saved language preferences. The [service test](../tests/Linux/service.py) starts two profiles in different locales and checks device discovery against a large PipeWire graph. The [window test](../tests/Linux/window_service.py) checks that the initial dashboard skips device enumeration and opening Routing starts it.
+
+上表对比 0.6.1 与加入首次启动语言选择前的本地内存优化构建。两版都保留 UPX。RSS 包含共享页，PSS 按使用进程分摊共享页。另一次 310 秒的双向 UDP 回环中，两端分别收发超过 6.2 万个包，丢失和迟到计数均为零。Windows 7 SP1 x64 虚拟机使用软件渲染，首页空闲 45 秒时窗口与服务的工作集合计从 95.3 降至 83.9 MiB，单独运行的 CLI 仍约 24 MiB。测试使用虚拟设备，未加载可选 AI 模型，实际结果会随桌面、驱动和音频设备变化。
+
 <a id="release-061"></a>
 
 ## 0.6.1 Independent audio service · 独立音频服务

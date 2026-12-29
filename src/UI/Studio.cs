@@ -43,9 +43,9 @@ public sealed class StudioApp(StudioHost host) : Application
     {
         using var stream = typeof(StudioApp).Assembly.GetManifestResourceStream("Relay.Chinese.otf");
         if (stream == null) return;
-        using var buffer = new MemoryStream();
-        stream.CopyTo(buffer);
-        fonts.Register(buffer.ToArray());
+        var bytes = GC.AllocateUninitializedArray<byte>(checked((int)stream.Length));
+        stream.ReadExactly(bytes);
+        fonts.Register(bytes);
     }
 
     protected override Node CreateMainView() => new Studio(host);
@@ -92,9 +92,9 @@ public sealed partial class Studio(StudioHost host) : Component
     void Tab(int value)
     {
         tab = value;
-        RefreshDevices();
+        RefreshOverview();
     }
-    bool mobile, loading, refreshAgain;
+    bool mobile, loading, refreshAgain, devicesRequested;
     string address = "", draftName = "", currentPopup = "", notice = "";
     IBackButtonService? backButton;
     string popup
@@ -145,7 +145,7 @@ public sealed partial class Studio(StudioHost host) : Component
         if (C.MicHotkeys && !OperatingSystem.IsAndroid()) BindShortcut(true, false);
         motion.Mount(Root?.Host);
         backButton = Root?.Host?.Window.GetFeature<IBackButtonService>();
-        if (host.Service?.Running != false) RefreshDevices();
+        RefreshOverview();
         var dispatcher = Root?.Host?.Dispatcher;
         updates = new UpdatePanel(C.Updates, value => Prefs.Update(c => c with { Updates = value }),
             L, Invalidate, Platform, dispatcher, automatic =>
@@ -171,6 +171,7 @@ public sealed partial class Studio(StudioHost host) : Component
                 if (++tick % 60 == 0) RefreshIps();
 
                 var links = Engine.Links;
+                if (!devicesRequested && NeedsDevices(links)) RefreshDevices();
                 var request = Engine.Requests.FirstOrDefault();
                 if (host.Service?.Running != false && links.Length == 0 && request == null) updates?.Tick();
                 bool stats = popup == "stats" && request == null && editing?.Connected == true;
@@ -258,13 +259,24 @@ public sealed partial class Studio(StudioHost host) : Component
         ips = Lan.Addresses().Select(x => x.ToString()).ToArray();
         if (ipIndex >= ips.Length) ipIndex = 0;
     }
+    bool NeedsDevices(Link[] links) => host.Service == null || tab == 1 || links.Length != 0 ||
+        host.Cable != null && (C.PendingCable16 || Engine.Status.Contains("0x8889000A", StringComparison.Ordinal));
+
+    // Discovery is independent of local audio hardware. A fresh desktop
+    // dashboard needs neither a PipeWire graph dump nor a WASAPI enumeration.
+    void RefreshOverview()
+    {
+        if (host.Service?.Running == false || serviceBusy) return;
+        RefreshIps();
+        Engine.Scan();
+        if (NeedsDevices(Engine.Links)) RefreshDevices();
+    }
     void RefreshDevices()
     {
         if (host.Service?.Running == false || serviceBusy) return;
+        devicesRequested = true;
         if (loading) { refreshAgain = true; return; }
         loading = true;
-        RefreshIps();
-        Engine.Scan();
         var dispatcher = Root?.Host?.Dispatcher;
         _ = Task.Run(() =>
         {
@@ -279,6 +291,7 @@ public sealed partial class Studio(StudioHost host) : Component
         void Loaded(IReadOnlyList<Device>? list, Exception? error)
         {
             loading = false;
+            if (!devicesRequested) return; // Service stopped or replaced during enumeration.
             // A scan started before driver setup may no longer describe this machine.
             if (refreshAgain) { refreshAgain = false; RefreshDevices(); return; }
             if (list == null) { Toast(error!.Message); return; }
@@ -523,7 +536,7 @@ public sealed partial class Studio(StudioHost host) : Component
             B(scanning ? "搜索中" : "刷新", A.RefreshCw, () =>
             {
                 scanUntil = Environment.TickCount64 + ScanDuration;
-                RefreshDevices();
+                RefreshOverview();
             }, scanning ? "small ghost refreshing" : "small ghost")));
         if (list.Length == 0)
         {
@@ -554,6 +567,7 @@ public sealed partial class Studio(StudioHost host) : Component
         selected = t.Id.Length > 0 ? t : C.Saved.FirstOrDefault(s => s.Key == t.Key) ?? t;
         connecting = C.Preferred(selected.Id, false);
         popup = "connect";
+        if (!devicesRequested || !loading) RefreshDevices();
     }
     void ChangeVolume(int value)
     {
