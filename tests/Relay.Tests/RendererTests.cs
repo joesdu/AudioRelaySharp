@@ -169,6 +169,51 @@ public sealed class RendererTests
     }
 
     [TestMethod]
+    public void OpenSelectMenuOverlaysWithoutIncreasingWrapperHeight()
+    {
+        var arena = new NodeArena();
+        var hostRoot = arena.CreateNode(ElementTag.Root, "Host");
+        var reconciler = new StudioReconciler(arena, hostRoot);
+        var layout = new FlexLayoutEngine();
+        var select = StudioControls.Select(
+            "device",
+            ["关闭", "默认麦克风", "系统播放声音"],
+            selectedIndex: 0,
+            isOpen: true,
+            disabled: false,
+            toggleOpen: static () => { },
+            selectIndex: static _ => { });
+
+        StyleResolver.AddGlobalStyleSheet(arena, StudioStyle.Sheet);
+        try
+        {
+            reconciler.Commit(new StudioNode
+            {
+                Tag = ElementTag.Div,
+                Class = "AudioRelaySharpRoot",
+                InlineStyle = new StyleDeclaration
+                {
+                    WidthLength = CssLength.Px(400),
+                    HeightLength = CssLength.Px(240)
+                },
+                Children = { select }
+            });
+            StyleResolver.ResolveDirtyTree(arena, hostRoot);
+            layout.ComputeLayout(arena, hostRoot, 400f, 240f);
+
+            var wrapper = arena.GetTopology(reconciler.RootNode).FirstChild;
+            var menu = arena.GetTopology(wrapper).LastChild;
+            Assert.AreEqual(40f, arena.GetBoxModel(wrapper).BorderBox.Height, 0.1f);
+            Assert.IsGreaterThan(40f, arena.GetBoxModel(menu).BorderBox.Height);
+        }
+        finally
+        {
+            StyleResolver.RemoveGlobalStyleSheet(arena, StudioStyle.Sheet);
+            reconciler.Dispose();
+        }
+    }
+
+    [TestMethod]
     public void StudioMountsSwitchesTabsThemesAndSheetsHeadlessly()
     {
         var dir = Directory.CreateTempSubdirectory();

@@ -670,6 +670,7 @@ public static class StudioStyle
                     case "swatch":
                     case "select-wrap":
                         ext.MinWidth = LayoutLength.Px(0f);
+                        ext.Position = PositionType.Relative;
                         touched = true;
                         break;
                     case "wrap":
@@ -744,17 +745,23 @@ public static class StudioStyle
                         ext.AlignSelf = AlignSelf.Center;
                         touched = true;
                         break;
+                    case "select-menu":
+                        ext.Position = PositionType.Absolute;
+                        ext.InsetTop = LayoutLength.Px(40f);
+                        ext.InsetLeft = LayoutLength.Px(0f);
+                        ext.InsetRight = LayoutLength.Px(0f);
+                        ext.MaxHeight = LayoutLength.Px(320f);
+                        ext.OverflowY = OverflowMode.Scroll;
+                        ext.HasZIndex = true;
+                        ext.ZIndex = 50;
+                        touched = true;
+                        break;
                     case "aw-slider":
                         ext.Position = PositionType.Relative;
                         touched = true;
                         break;
                     case "aw-slider-thumb-abs":
                         ext.Position = PositionType.Absolute;
-                        touched = true;
-                        break;
-                    case "select-menu":
-                        ext.HasZIndex = true;
-                        ext.ZIndex = 50;
                         touched = true;
                         break;
                 }
